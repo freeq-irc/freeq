@@ -96,6 +96,17 @@ describe("collectSessionMeta", () => {
     expect(meta.branch).toBe("trunk");
     expect(meta.model).toBe("test-model");
   });
+
+  it("keys the agent by FREEQ_AGENT_KEY when set, so each session is its own agent", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "freeq-presence-key-"));
+    process.env.FREEQ_AGENT_KEY = "019ad3f0-session";
+    try {
+      expect((await collectSessionMeta({ cwd })).project).toBe("019ad3f0-session");
+    } finally {
+      delete process.env.FREEQ_AGENT_KEY;
+    }
+    expect((await collectSessionMeta({ cwd })).project).not.toBe("019ad3f0-session");
+  });
 });
 
 describe("describeMeta", () => {

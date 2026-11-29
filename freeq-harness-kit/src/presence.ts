@@ -106,8 +106,10 @@ export async function collectSessionMeta(opts: CollectOptions): Promise<SessionM
   const branch = await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const repo = normalizeRemote(await git(cwd, ["remote", "get-url", "origin"]));
 
-  // basename only — never the full path
-  const project = repoRoot ? basename(repoRoot) : basename(cwd) || undefined;
+  // basename only — never the full path. FREEQ_AGENT_KEY (the harness session id) makes each
+  // session its own agent: identity, lock, nick and channels all key off `project`.
+  const project =
+    process.env.FREEQ_AGENT_KEY || (repoRoot ? basename(repoRoot) : basename(cwd) || undefined);
 
   return {
     session: opts.sessionId,

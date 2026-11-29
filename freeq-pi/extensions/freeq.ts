@@ -467,7 +467,21 @@ export default function (pi: ExtensionAPI): void {
       warn: () => {},
       debug: () => {},
     });
+    // Opt-in: one agent per pi session (survives rename and resume; traceable to the session id).
+    if (process.env.FREEQ_AGENT_PER_SESSION === "1") process.env.FREEQ_AGENT_KEY = ctx.sessionManager.getSessionId();
+    // Display nick: the session name (/name), else whatever the launcher set (Rex tab label).
+    const sessionName = pi.getSessionName();
+    if (sessionName) process.env.FREEQ_AGENT_NICK = sessionName;
     await rt.start();
+  });
+
+  // /name renames the agent's nick on freeq; the DID stays (it is keyed by session id).
+  pi.on("session_info_changed", async (event) => {
+    const name = (event as { name?: string }).name?.trim();
+    if (!name || name === process.env.FREEQ_AGENT_NICK) return;
+    process.env.FREEQ_AGENT_NICK = name;
+    const nick = name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^[^A-Za-z]+/, "").slice(0, 30);
+    if (nick) rt.notify(await rt.rename(nick), "info");
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {

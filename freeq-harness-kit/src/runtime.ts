@@ -59,6 +59,14 @@ import { collectSessionMeta, describeMeta } from "./presence.js";
 import { FreeqConnection, type BotFactory, type InboundAsk } from "./connection.js";
 import { httpOriginFor, resolveRoomTarget, sameHost, shareText, type RoomLine, type RoomsFactory } from "./rooms.js";
 import { ConnectionLock } from "./lock.js";
+
+/** Display nick for a per-session agent (FREEQ_AGENT_NICK, e.g. the tab name). Renaming it never changes the DID. */
+function sessionNick(): string | undefined {
+  const raw = process.env.FREEQ_AGENT_NICK?.trim();
+  if (!raw) return undefined;
+  const nick = raw.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^[^A-Za-z]+/, "").slice(0, 30);
+  return nick && !nickProblem(nick) ? nick : undefined;
+}
 import {
   HandoffStore,
   OfferQueue,
@@ -2379,6 +2387,7 @@ export class AgentRuntime {
   async #projectIsKnown(cfg: FreeqConfig): Promise<boolean> {
     const meta = await collectSessionMeta({ cwd: this.harness.cwd(), model: this.harness.modelId() });
     this.currentProject = meta.project;
+    if (process.env.FREEQ_AGENT_KEY) return true; // per-session agents always connect
     if (meta.project && cfg.projects?.[meta.project]) return true;
     if (existsSync(this.#botStateDir(cfg, meta.project))) return true;
     // A git checkout is somewhere someone means to keep working; a bare
@@ -2613,7 +2622,7 @@ export class AgentRuntime {
       slug: cfg.install ?? deriveInstallSlug(),
       root: BOTS_ROOT,
       nick: cfg.nick,
-      exactNick: nickForProject(cfg, meta.project),
+      exactNick: nickForProject(cfg, meta.project) ?? sessionNick(),
       creatorKeyPath: await existingCreatorKey(cfg),
       // Per-project: a music repo and a work repo are different agents and
       // belong in different rooms. Falls back to the global list.
@@ -2914,6 +2923,9 @@ export class AgentRuntime {
     // Hand the slot to the next window rather than making it wait for a
     // liveness check to notice we're gone.
     await this.lock?.release();
+    // A session switch restarts with a new FREEQ_AGENT_KEY, so the next start keys a new lock.
+    this.lock = undefined;
+    this.currentProject = undefined;
   }
 
   /** A run began. A run also counts as life, which is what the stall timeout measures. */
