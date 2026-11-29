@@ -5263,11 +5263,8 @@ async fn client_metadata(
 ) -> Json<serde_json::Value> {
     let (web_origin, _) = derive_web_origin(&headers);
     let redirect_uri = format!("{web_origin}/auth/callback");
-    let client_id = build_client_id_with_scopes(
-        &web_origin,
-        &redirect_uri,
-        media_space_scope(&state).as_deref(),
-    );
+    let client_id = oauth_client_id(&state, &web_origin, &redirect_uri);
+    let remote_id = !client_id.starts_with(&web_origin) && !client_id.starts_with("http://localhost");
     // Advertise every scope any flow may request in the metadata.
     let mut scope = freeq_oauth::CLIENT_METADATA_SCOPE.to_string();
     if let Some(ref mgr) = state.media_space {
@@ -5278,10 +5275,11 @@ async fn client_metadata(
     Json(serde_json::json!({
         "client_id": client_id,
         "client_name": "freeq",
-        "client_uri": web_origin,
-        "logo_uri": format!("{web_origin}/freeq.png"),
-        "tos_uri": web_origin,
-        "policy_uri": web_origin,
+        // client_uri/logo/tos/policy must share the client_id's host; drop them for a remote client_id.
+        "client_uri": if remote_id { serde_json::Value::Null } else { web_origin.clone().into() },
+        "logo_uri": if remote_id { serde_json::Value::Null } else { format!("{web_origin}/freeq.png").into() },
+        "tos_uri": if remote_id { serde_json::Value::Null } else { web_origin.clone().into() },
+        "policy_uri": if remote_id { serde_json::Value::Null } else { web_origin.clone().into() },
         "redirect_uris": [redirect_uri],
         // Advertise the union of scopes any flow may request. The AT
         // Proto OAuth spec requires that scopes used at /authorize time
@@ -5304,6 +5302,17 @@ async fn client_metadata(
         "application_type": "web",
         "dpop_bound_access_tokens": true
     }))
+}
+
+/// The OAuth client_id for a flow from `web_origin`: the configured public
+/// metadata URL (`--oauth-client-id`) unless the origin is loopback, else the
+/// default (`{origin}/client-metadata.json`, or the loopback dev client).
+fn oauth_client_id(state: &SharedState, web_origin: &str, redirect_uri: &str) -> String {
+    let derived = build_client_id_with_scopes(web_origin, redirect_uri, media_space_scope(state).as_deref());
+    match state.config.oauth_client_id.as_deref() {
+        Some(id) if !derived.starts_with("http://localhost") => id.to_string(),
+        _ => derived,
+    }
 }
 
 /// Derive web origin and scheme from Host header.
@@ -5583,11 +5592,7 @@ async fn auth_login(
     let redirect_uri = format!("{web_origin}/auth/callback");
     let purpose = crate::server::OauthPurpose::Login;
     let scope = crate::server::login_scope(q.intent.as_deref());
-    let client_id = build_client_id_with_scopes(
-        &web_origin,
-        &redirect_uri,
-        media_space_scope(&state).as_deref(),
-    );
+    let client_id = oauth_client_id(&state, &web_origin, &redirect_uri);
 
     // Generate PKCE + DPoP key + state
     let dpop_key = freeq_sdk::oauth::DpopKey::generate();
@@ -5760,11 +5765,7 @@ async fn auth_step_up(
     let redirect_uri = format!("{web_origin}/auth/callback");
     let scope =
         purpose.requested_scope(state.media_space.as_ref().map(|m| m.authority_did.as_str()));
-    let client_id = build_client_id_with_scopes(
-        &web_origin,
-        &redirect_uri,
-        media_space_scope(&state).as_deref(),
-    );
+    let client_id = oauth_client_id(&state, &web_origin, &redirect_uri);
 
     let dpop_key = freeq_sdk::oauth::DpopKey::generate();
     let (code_verifier, code_challenge) = generate_pkce();
@@ -10976,5 +10977,41 @@ mod key_endpoint_cors_tests {
                 .and_then(|v| v.to_str().ok()),
             Some("https://irc.freeq.at")
         );
+    }
+}
+
+#[cfg(test)]
+mod oauth_client_id_tests {
+    use super::oauth_client_id;
+
+    fn state(id: Option<&str>) -> std::sync::Arc<crate::server::SharedState> {
+        crate::server::test_state_with_config(crate::config::ServerConfig {
+            oauth_client_id: id.map(str::to_string),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn a_configured_client_id_replaces_the_derived_one_for_a_tailnet_origin() {
+        let s = state(Some("https://example.com/freeq/client-metadata.json"));
+        let o = "https://freeq.example.ts.net";
+        assert_eq!(
+            oauth_client_id(&s, o, &format!("{o}/auth/callback")),
+            "https://example.com/freeq/client-metadata.json"
+        );
+    }
+
+    #[test]
+    fn loopback_keeps_the_development_client_even_when_configured() {
+        let s = state(Some("https://example.com/freeq/client-metadata.json"));
+        let o = "http://127.0.0.1:8080";
+        assert!(oauth_client_id(&s, o, &format!("{o}/auth/callback")).starts_with("http://localhost?"));
+    }
+
+    #[test]
+    fn unset_keeps_the_origin_metadata_url() {
+        let s = state(None);
+        let o = "https://irc.example";
+        assert_eq!(oauth_client_id(&s, o, &format!("{o}/auth/callback")), "https://irc.example/client-metadata.json");
     }
 }
