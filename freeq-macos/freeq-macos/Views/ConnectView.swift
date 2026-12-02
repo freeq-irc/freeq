@@ -5,6 +5,7 @@ struct ConnectView: View {
     @State private var handle: String = ""
     @State private var guestNick: String = ""
     @State private var isLoggingIn = false
+    @State private var showServerSettings = false
 
     var body: some View {
         VStack(spacing: 32) {
@@ -74,6 +75,9 @@ struct ConnectView: View {
                 .disabled(guestNick.isEmpty)
             }
 
+            Button("Server: \(appState.serverAddress)…") { showServerSettings = true }
+                .disabled(isLoggingIn)
+
             if let error = appState.errorMessage {
                 Text(error)
                     .font(.caption)
@@ -86,6 +90,7 @@ struct ConnectView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $showServerSettings) { ServerSettingsSheet() }
     }
 
     private func startLogin() {
