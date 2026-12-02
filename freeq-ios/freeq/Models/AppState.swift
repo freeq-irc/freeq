@@ -1424,12 +1424,13 @@ class AppState: ObservableObject {
     private func reconcileDeploymentChange() {
         let current = ServerConfig.deploymentID
         let key = "freeq.deployment"
-        let previous = KeychainHelper.load(key: "deployment") ?? UserDefaults.standard.string(forKey: key)
+        let marker = KeychainHelper.load(key: "deployment")
+        let previous = marker ?? UserDefaults.standard.string(forKey: key)
         let credentials = ["brokerToken", "did", "webToken", "webTokenExpiry"]
         defer {
             // The deployment marker must have the same lifetime as the tokens,
             // which can survive a reinstall while UserDefaults cannot.
-            if KeychainHelper.load(key: "deployment") != current {
+            if marker != current {
                 KeychainHelper.save(key: "deployment", value: current)
             }
             UserDefaults.standard.set(current, forKey: key)
@@ -1443,7 +1444,7 @@ class AppState: ObservableObject {
             KeychainHelper.delete(key: credential)
         }
         for staleKey in [
-            "freeq.brokerBase", "freeq.nick", "freeq.channels", "freeq.closedDMs",
+            "freeq.nick", "freeq.channels", "freeq.closedDMs",
             "freeq.mutedChannels", "freeq.lastLogin", "freeq.webTokenExpiry",
             "freeq.readPositions", "freeq.unreadCounts", "freeq.motdSeenHash",
             "freeq.favorites", "freeq.favoritesOrder", "freeq.bookmarks", LastChannel.key,

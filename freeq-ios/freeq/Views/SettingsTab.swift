@@ -355,9 +355,18 @@ struct ServerSettingsView: View {
 }
 
 private struct ServerSettingsForm: View {
-    @State private var saved = ServerConfig.savedOverride()
-    @State private var address = ""
-    @State private var broker = ""
+    @State private var saved: ServerConfig.Deployment?
+    @State private var address: String
+    @State private var broker: String
+
+    init() {
+        let saved = ServerConfig.savedOverride()
+        _saved = State(initialValue: saved)
+        _address = State(initialValue: saved?.ircServer ?? "")
+        _broker = State(initialValue: saved.flatMap {
+            ServerConfig.Deployment.custom(address: $0.ircServer, broker: "") == $0 ? nil : $0.authBrokerBase
+        } ?? "")
+    }
 
     private var candidate: ServerConfig.Deployment? {
         .custom(address: address, broker: broker)
@@ -418,13 +427,5 @@ private struct ServerSettingsForm: View {
         }
         .navigationTitle("Server Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            address = saved?.ircServer ?? ""
-            if let saved, ServerConfig.Deployment.custom(address: saved.ircServer, broker: "") != saved {
-                broker = saved.authBrokerBase
-            } else {
-                broker = ""
-            }
-        }
     }
 }

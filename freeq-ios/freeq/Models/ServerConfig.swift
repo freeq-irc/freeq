@@ -3,20 +3,15 @@ import Foundation
 /// Deployment resolved once per process. Editing the saved override must not
 /// change transport or API URLs while an existing session still holds tokens.
 struct ServerConfig {
-    struct Deployment: Codable, Equatable {
+    struct Deployment: Equatable {
         let ircServer: String
         let authBrokerBase: String
-
-        init(ircServer: String, authBrokerBase: String) {
-            self.ircServer = ircServer
-            self.authBrokerBase = authBrokerBase
-        }
 
         /// A blank broker means the HTTPS origin of an embedded broker.
         static func custom(address: String, broker: String) -> Self? {
             let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
             let parts = address.split(separator: ":", omittingEmptySubsequences: false)
-            guard parts.count == 2, validHost(String(parts[0])),
+            guard parts.count == 2, validHost(parts[0]),
                   !parts[1].isEmpty, parts[1].utf8.allSatisfy({ (48...57).contains($0) }),
                   let port = Int(parts[1]), (1...65535).contains(port) else { return nil }
             let host = parts[0].lowercased()
@@ -25,23 +20,19 @@ struct ServerConfig {
             if broker.isEmpty {
                 origin = "https://\(host)"
             } else {
-                guard var url = URLComponents(string: broker), url.scheme?.lowercased() == "https",
+                guard let url = URLComponents(string: broker), url.scheme?.lowercased() == "https",
                       let brokerHost = url.host, validHost(brokerHost),
                       url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
                       url.path.isEmpty || url.path == "/",
                       url.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
-                url.scheme = "https"
-                url.host = brokerHost.lowercased()
-                url.path = ""
-                guard let normalized = url.string else { return nil }
-                origin = normalized
+                origin = "https://\(brokerHost.lowercased())\(url.port.map { ":\($0)" } ?? "")"
             }
             return Self(ircServer: "\(host):\(port)", authBrokerBase: origin)
         }
 
-        private static func validHost(_ host: String) -> Bool {
+        private static func validHost(_ host: some StringProtocol) -> Bool {
             let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-            return host.utf8.count <= 253 && !labels.isEmpty && labels.allSatisfy { label in
+            return host.utf8.count <= 253 && labels.allSatisfy { label in
                 (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
                     && label.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0)
                         || (97...122).contains($0) || $0 == 45 }
@@ -56,17 +47,12 @@ struct ServerConfig {
     )
 
     static func savedOverride(in defaults: UserDefaults = .standard) -> Deployment? {
-        guard let data = defaults.data(forKey: storageKey),
-              let saved = try? JSONDecoder().decode(Deployment.self, from: data) else { return nil }
-        return Deployment.custom(address: saved.ircServer, broker: saved.authBrokerBase)
+        guard let pair = defaults.stringArray(forKey: storageKey), pair.count == 2 else { return nil }
+        return Deployment.custom(address: pair[0], broker: pair[1])
     }
 
     static func saveOverride(_ deployment: Deployment?, in defaults: UserDefaults = .standard) {
-        if let deployment, let data = try? JSONEncoder().encode(deployment) {
-            defaults.set(data, forKey: storageKey)
-        } else {
-            defaults.removeObject(forKey: storageKey)
-        }
+        defaults.set(deployment.map { [$0.ircServer, $0.authBrokerBase] }, forKey: storageKey)
     }
 
     static func resolve(defaults: UserDefaults, environment: [String: String], build: Deployment) -> Deployment {
