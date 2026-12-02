@@ -167,13 +167,17 @@ struct SettingsTab: View {
                     }
 
                     Section {
-                        HStack {
-                            Label("Server", systemImage: "server.rack")
-                                .foregroundColor(Theme.textPrimary)
-                            Spacer()
-                            Text(appState.serverAddress)
-                                .font(.fqFootnote)
-                                .foregroundColor(Theme.textSecondary)
+                        NavigationLink {
+                            ServerSettingsForm()
+                        } label: {
+                            HStack {
+                                Label("Server", systemImage: "server.rack")
+                                    .foregroundColor(Theme.textPrimary)
+                                Spacer()
+                                Text(appState.serverAddress)
+                                    .font(.fqFootnote)
+                                    .foregroundColor(Theme.textSecondary)
+                            }
                         }
                         .listRowBackground(Theme.bgSecondary)
 
@@ -329,6 +333,98 @@ struct SettingsTab: View {
         case .connected: return "Registering..."
         case .connecting: return "Connecting..."
         case .disconnected: return "Disconnected"
+        }
+    }
+}
+
+/// Also shown on the sign-in screen so a self-hosted user doesn't need to
+/// connect to the public deployment before choosing their own.
+struct ServerSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ServerSettingsForm()
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
+private struct ServerSettingsForm: View {
+    @State private var saved = ServerConfig.savedOverride()
+    @State private var address = ""
+    @State private var broker = ""
+
+    private var candidate: ServerConfig.Deployment? {
+        .custom(address: address, broker: broker)
+    }
+
+    var body: some View {
+        Form {
+            Section("Current Connection") {
+                LabeledContent("IRC Server", value: ServerConfig.ircServer)
+                LabeledContent("Auth Broker", value: ServerConfig.authBrokerBase)
+            }
+
+            let next = saved ?? ServerConfig.buildDefault
+            if next != ServerConfig.active {
+                Section {
+                    LabeledContent("IRC Server", value: next.ircServer)
+                    LabeledContent("Auth Broker", value: next.authBrokerBase)
+                } header: {
+                    Text("Saved for Next Launch")
+                } footer: {
+                    Text("Fully close and reopen freeq to apply these settings, then sign in again.")
+                }
+            }
+
+            Section {
+                TextField("IRC server (host:port)", text: $address, prompt: Text("chat.example.org:6697"))
+                    .accessibilityLabel("IRC server (host and port)")
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                TextField("Auth broker (HTTPS, optional)", text: $broker)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                if (!address.isEmpty || !broker.isEmpty) && candidate == nil {
+                    Text("Enter a host and port and, if specified, an HTTPS broker URL without a path.")
+                        .foregroundStyle(.secondary)
+                }
+                Button("Save Custom Server") {
+                    guard let candidate else { return }
+                    ServerConfig.saveOverride(candidate)
+                    saved = candidate
+                }
+                .disabled(candidate == nil || candidate == saved)
+                if saved != nil {
+                    Button("Restore Build Default") {
+                        ServerConfig.saveOverride(nil)
+                        saved = nil
+                        address = ""
+                        broker = ""
+                    }
+                }
+            } header: {
+                Text("Custom Deployment")
+            } footer: {
+                Text("Leave the broker blank if it runs at the server’s HTTPS address. Changing deployments signs you out and clears cached conversations, favorites, and saved messages on this device.")
+            }
+        }
+        .navigationTitle("Server Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            address = saved?.ircServer ?? ""
+            if let saved, ServerConfig.Deployment.custom(address: saved.ircServer, broker: "") != saved {
+                broker = saved.authBrokerBase
+            } else {
+                broker = ""
+            }
         }
     }
 }
