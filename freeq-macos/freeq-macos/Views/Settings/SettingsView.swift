@@ -105,6 +105,7 @@ struct GeneralSettings: View {
 struct ConnectionSettings: View {
     @Environment(AppState.self) private var appState
     @State private var newAutoJoin = ""
+    @State private var showServerSettings = false
 
     var body: some View {
         Form {
@@ -150,6 +151,7 @@ struct ConnectionSettings: View {
                         .font(.body.monospaced())
                         .textSelection(.enabled)
                 }
+                Button("Server Settings…") { showServerSettings = true }
                 LabeledContent("Transport") {
                     switch appState.transportType {
                     case .iroh:
@@ -204,6 +206,7 @@ struct ConnectionSettings: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showServerSettings) { ServerSettingsSheet() }
     }
 
     /// Start a sign-in that asks the account for permission to write this
@@ -251,6 +254,62 @@ struct ConnectionSettings: View {
         case .connecting: "Connecting…"
         case .disconnected: "Disconnected"
         }
+    }
+}
+
+struct ServerSettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var saved: ServerConfig.Deployment?
+    @State private var address: String
+    @State private var broker: String
+
+    init() {
+        let saved = ServerConfig.savedOverride()
+        _saved = State(initialValue: saved)
+        _address = State(initialValue: saved?.ircServer ?? "")
+        _broker = State(initialValue: saved.flatMap {
+            ServerConfig.Deployment.custom(address: $0.ircServer, broker: "") == $0 ? nil : $0.authBrokerBase
+        } ?? "")
+    }
+
+    var body: some View {
+        let candidate = ServerConfig.Deployment.custom(address: address, broker: broker)
+        let next = saved ?? ServerConfig.buildDefault
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Server Settings").font(.headline)
+            LabeledContent("Current server", value: ServerConfig.ircServer)
+            LabeledContent("Current auth broker", value: ServerConfig.authBrokerBase)
+            Form {
+                TextField("IRC server", text: $address, prompt: Text("chat.example.org:6697"))
+                TextField("HTTPS auth broker", text: $broker, prompt: Text("Optional"))
+            }
+            Text("Enter a host and port. Leave the broker blank to use the server’s HTTPS address, or enter an HTTPS URL without a path.")
+                .font(.caption).foregroundStyle(.secondary)
+            if next != ServerConfig.active {
+                Text("Quit and reopen freeq to switch to \(next.ircServer). Switching signs you out and clears local channel preferences and saved messages.")
+                    .font(.callout)
+            }
+            HStack {
+                Button("Restore Build Default") {
+                    ServerConfig.saveOverride(nil)
+                    saved = nil
+                    address = ""
+                    broker = ""
+                }
+                .disabled(saved == nil)
+                Spacer()
+                Button("Done") { dismiss() }
+                Button("Save Custom Server") {
+                    guard let candidate else { return }
+                    ServerConfig.saveOverride(candidate)
+                    saved = candidate
+                }
+                .disabled(candidate == nil || candidate == saved)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
     }
 }
 

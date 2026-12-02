@@ -208,6 +208,30 @@ final class CoreModelTests: XCTestCase {
         XCTAssertEqual(ServerConfig.deploymentID, "irc.freeq.at:6697|https://auth.freeq.at")
     }
 
+    func testServerOverrideValidationAndLaunchPrecedence() throws {
+        let name = "ServerConfigTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let custom = try XCTUnwrap(ServerConfig.Deployment.custom(address: " Chat.Example.org:6697 ", broker: ""))
+        XCTAssertEqual(custom.authBrokerBase, "https://chat.example.org")
+        XCTAssertNil(ServerConfig.Deployment.custom(address: "chat.example.org:65536", broker: ""))
+        XCTAssertNil(ServerConfig.Deployment.custom(address: custom.ircServer, broker: "http://auth.example.org"))
+        XCTAssertNil(ServerConfig.Deployment.custom(address: custom.ircServer, broker: "https://auth.example.org/path"))
+        XCTAssertEqual(
+            ServerConfig.Deployment.custom(address: custom.ircServer, broker: "HTTPS://Auth.Example.org/ ")?.authBrokerBase,
+            "https://auth.example.org"
+        )
+        let build = ServerConfig.buildDefault
+        ServerConfig.saveOverride(custom, in: defaults)
+        XCTAssertEqual(ServerConfig.resolve(defaults: defaults, environment: [:], build: build), custom)
+        XCTAssertEqual(
+            ServerConfig.resolve(defaults: defaults, environment: ["IRC_SERVER": "staging.example.org:6697"], build: build),
+            ServerConfig.Deployment(ircServer: "staging.example.org:6697", authBrokerBase: build.authBrokerBase)
+        )
+        ServerConfig.saveOverride(nil, in: defaults)
+        XCTAssertEqual(ServerConfig.resolve(defaults: defaults, environment: [:], build: build), build)
+    }
+
     // MARK: - AV screen subcommand
 
     func testAvScreenAloneOpensPicker() {
