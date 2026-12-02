@@ -7,7 +7,7 @@ struct ConnectView: View {
     @State private var error: String? = nil
     @State private var showGuestLogin = false
     @State private var guestNick: String = ""
-    @State private var guestServer: String = ServerConfig.ircServer
+    @State private var showServerSettings = false
     @FocusState private var handleFocused: Bool
     @FocusState private var nickFocused: Bool
 
@@ -255,6 +255,14 @@ struct ConnectView: View {
                             .padding(.top, 20)
                         }
 
+                        Button { showServerSettings = true } label: {
+                            Label("Server Settings", systemImage: "server.rack")
+                                .font(.fqFootnote)
+                                .foregroundColor(Theme.textSecondary)
+                        }
+                        .padding(.top, 16)
+                        .disabled(loading || appState.connectionState == .connecting)
+
                         // Extra padding so keyboard doesn't cover the field
                         Color.clear.frame(height: 120).id("bottomPadding")
 
@@ -294,6 +302,7 @@ struct ConnectView: View {
             nickFocused = false
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showServerSettings) { ServerSettingsView() }
         .onAppear {
             // Clear loading state when returning from Safari without completing auth
             loading = false
@@ -374,7 +383,6 @@ struct ConnectView: View {
     }
 
     private func connectAsGuest() {
-        appState.serverAddress = guestServer
         appState.connect(nick: guestNick)
     }
 }

@@ -260,11 +260,11 @@ class AppState: ObservableObject {
     /// latest read timestamp. Forward-only, enforced server-side. Stored so
     /// the unread-divider / catch-up UI can consume it.
     var readMarkers: [String: String] = [:]
-    @Published var serverAddress: String = ServerConfig.ircServer
+    let serverAddress = ServerConfig.ircServer
     /// Per-session REST bearer (session id), parsed from the API-BEARER
     /// NOTICE. Identifies our DID for authenticated REST (roaming favorites).
     var apiBearerSessionId: String?
-    @Published var authBrokerBase: String = ServerConfig.authBrokerBase
+    let authBrokerBase = ServerConfig.authBrokerBase
     @Published var channels: [ChannelState] = []
     @Published var activeChannel: String? = nil {
         didSet {
@@ -1419,33 +1419,44 @@ class AppState: ObservableObject {
     /// the live instance here. Always read on main.
     static weak var shared: AppState? = nil
 
-    /// Drops saved auth + server-scoped state when the build has been
-    /// retargeted at a different deployment since the last run. The default
-    /// freeq.at build never trips this; it only fires when `IRC_SERVER` /
-    /// `AUTH_BROKER_BASE` change (e.g. a zerosum scheme), where the
-    /// bundle-shared keychain/UserDefaults would otherwise carry a freeq.at
-    /// token and session into the new host.
+    /// Reuse neither credentials nor channel state after a deployment change.
+    /// Run before restoring the saved session or hydrating its buffer cache.
     private func reconcileDeploymentChange() {
         let current = ServerConfig.deploymentID
         let key = "freeq.deployment"
-        let previous = UserDefaults.standard.string(forKey: key)
-        UserDefaults.standard.set(current, forKey: key)
-        guard let previous, previous != current else { return }
+        let marker = KeychainHelper.load(key: "deployment")
+        let previous = marker ?? UserDefaults.standard.string(forKey: key)
+        let credentials = ["brokerToken", "did", "webToken", "webTokenExpiry"]
+        defer {
+            // The deployment marker must have the same lifetime as the tokens,
+            // which can survive a reinstall while UserDefaults cannot.
+            if marker != current {
+                KeychainHelper.save(key: "deployment", value: current)
+            }
+            UserDefaults.standard.set(current, forKey: key)
+        }
+        let hasUnscopedCredentials = previous == nil && credentials.contains {
+            KeychainHelper.load(key: $0) != nil || UserDefaults.standard.string(forKey: "freeq.\($0)") != nil
+        }
+        guard previous.map({ $0 != current }) ?? hasUnscopedCredentials else { return }
 
-        for credential in ["brokerToken", "did", "webToken", "webTokenExpiry"] {
+        for credential in credentials {
             KeychainHelper.delete(key: credential)
         }
         for staleKey in [
-            "freeq.brokerBase", "freeq.nick", "freeq.channels", "freeq.closedDMs",
+            "freeq.nick", "freeq.channels", "freeq.closedDMs",
             "freeq.mutedChannels", "freeq.lastLogin", "freeq.webTokenExpiry",
             "freeq.readPositions", "freeq.unreadCounts", "freeq.motdSeenHash",
-            // Legacy keychain-migration sources: clear them too, else the
-            // migrateFromUserDefaults pass below re-imports a stale freeq.at
-            // DID/token into the freshly-cleared keychain on retarget.
-            "freeq.did", "freeq.brokerToken",
+            "freeq.favorites", "freeq.favoritesOrder", "freeq.bookmarks", LastChannel.key,
+            // Legacy keychain-migration sources must not re-import old credentials.
+            "freeq.did", "freeq.brokerToken", "freeq.loginPending",
         ] {
             UserDefaults.standard.removeObject(forKey: staleKey)
         }
+        BufferCacheStore.clear()
+        SpotlightIndexer.clear()
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
     }
 
     init() {
@@ -1466,11 +1477,9 @@ class AppState: ObservableObject {
         if let savedNick = UserDefaults.standard.string(forKey: "freeq.nick") {
             nick = savedNick
         }
-        // Always boot against the production server defined in ServerConfig.
-        // Any legacy `freeq.server` value (from earlier staging builds) is
-        // discarded so existing installs don't keep talking to the wrong host.
-        serverAddress = ServerConfig.ircServer
+        // Legacy per-session destinations must not override this launch's deployment.
         UserDefaults.standard.removeObject(forKey: "freeq.server")
+        UserDefaults.standard.removeObject(forKey: "freeq.brokerBase")
         if let savedChannels = UserDefaults.standard.stringArray(forKey: "freeq.channels") {
             // Drop anything that isn't a channel-prefixed name. Older builds
             // could land bare nicks in here (the @yokota-as-channel bug); we
@@ -1515,9 +1524,6 @@ class AppState: ObservableObject {
         }
         if let savedBroker = KeychainHelper.load(key: "brokerToken") {
             brokerToken = savedBroker
-        }
-        if let savedBrokerBase = UserDefaults.standard.string(forKey: "freeq.brokerBase") {
-            authBrokerBase = savedBrokerBase
         }
         // Restore cached web token if still valid. The expiry is kept in
         // the Keychain — NOT UserDefaults — so it survives an app
@@ -1855,8 +1861,6 @@ class AppState: ObservableObject {
         keyRefused = false
 
         UserDefaults.standard.set(nick, forKey: "freeq.nick")
-        UserDefaults.standard.set(serverAddress, forKey: "freeq.server")
-        UserDefaults.standard.set(authBrokerBase, forKey: "freeq.brokerBase")
 
         do {
             let handler = SwiftEventHandler(appState: self)
@@ -2780,7 +2784,6 @@ class AppState: ObservableObject {
         pendingWebToken = token
         brokerToken = brokerTok
         authenticatedDID = did
-        serverAddress = ServerConfig.ircServer
         // This connect follows the app's own OAuth sign-in.
         connect(nick: nick, freshSignIn: true)
     }

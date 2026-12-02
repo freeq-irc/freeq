@@ -65,6 +65,7 @@ let package = Package(
                 "RowSignatureMark.swift",
                 "SelfPartResolve.swift",
                 "ChannelState.swift",
+                "AgentStatus.swift",
                 "DidDisplay.swift",
                 "MessageActions.swift",
                 "ServerConfig.swift",

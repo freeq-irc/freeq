@@ -76,7 +76,6 @@ struct FreeqApp: App {
                     // Never fires in normal use — gated on the env var.
                     if let guest = ProcessInfo.processInfo.environment["FREEQ_TEST_GUEST"],
                        appState.connectionState == .disconnected {
-                        appState.serverAddress = ServerConfig.ircServer
                         appState.connect(nick: guest.isEmpty ? "ipadverify" : guest)
                         // Optionally auto-open a channel once joined, so a
                         // verification/CI run lands inside a conversation with
