@@ -1,19 +1,73 @@
 import Foundation
 
-/// Server + auth-broker config, resolved from `IRC_SERVER` / `AUTH_BROKER_BASE`
-/// (a scheme env var or an Info.plist build setting); defaults to freeq.at.
-/// Point a build at another deployment (zerosum, a local instance) by setting
-/// those two values — no source edits, no per-host branch.
+/// Deployment resolved once per process. Editing the saved override must not
+/// change transport or API URLs while an existing session still holds tokens.
 struct ServerConfig {
-    /// IRC server host:port — used as the TCP fallback when WebSocket can't
-    /// be reached. Many cellular / captive-portal / corporate networks block
-    /// raw 6667, which is why we prefer the WebSocket URL below.
-    static let ircServer: String = configValue("IRC_SERVER") ?? "irc.freeq.at:6667"
+    struct Deployment: Equatable {
+        let ircServer: String
+        let authBrokerBase: String
 
-    /// Auth broker base. freeq.at uses a standalone broker (`auth.freeq.at`);
-    /// embedded-broker deployments (e.g. zerosum) set this to their own
-    /// server origin.
-    static let authBrokerBase: String = configValue("AUTH_BROKER_BASE") ?? "https://auth.freeq.at"
+        /// A blank broker means the HTTPS origin of an embedded broker.
+        static func custom(address: String, broker: String) -> Self? {
+            let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = address.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2, validHost(parts[0]),
+                  !parts[1].isEmpty, parts[1].utf8.allSatisfy({ (48...57).contains($0) }),
+                  let port = Int(parts[1]), (1...65535).contains(port) else { return nil }
+            let host = parts[0].lowercased()
+            let broker = broker.trimmingCharacters(in: .whitespacesAndNewlines)
+            let origin: String
+            if broker.isEmpty {
+                origin = "https://\(host)"
+            } else {
+                guard let url = URLComponents(string: broker), url.scheme?.lowercased() == "https",
+                      let brokerHost = url.host, validHost(brokerHost),
+                      url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                      url.path.isEmpty || url.path == "/",
+                      url.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+                origin = "https://\(brokerHost.lowercased())\(url.port.map { ":\($0)" } ?? "")"
+            }
+            return Self(ircServer: "\(host):\(port)", authBrokerBase: origin)
+        }
+
+        private static func validHost(_ host: some StringProtocol) -> Bool {
+            let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+            return host.utf8.count <= 253 && labels.allSatisfy { label in
+                (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
+                    && label.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0)
+                        || (97...122).contains($0) || $0 == 45 }
+            }
+        }
+    }
+
+    private static let storageKey = "freeq.customDeployment"
+    static let buildDefault = Deployment(
+        ircServer: plistValue("IRC_SERVER") ?? "irc.freeq.at:6667",
+        authBrokerBase: plistValue("AUTH_BROKER_BASE") ?? "https://auth.freeq.at"
+    )
+
+    static func savedOverride(in defaults: UserDefaults = .standard) -> Deployment? {
+        guard let pair = defaults.stringArray(forKey: storageKey), pair.count == 2 else { return nil }
+        return Deployment.custom(address: pair[0], broker: pair[1])
+    }
+
+    static func saveOverride(_ deployment: Deployment?, in defaults: UserDefaults = .standard) {
+        defaults.set(deployment.map { [$0.ircServer, $0.authBrokerBase] }, forKey: storageKey)
+    }
+
+    static func resolve(defaults: UserDefaults, environment: [String: String], build: Deployment) -> Deployment {
+        let server = environment["IRC_SERVER"].flatMap { $0.isEmpty ? nil : $0 }
+        let broker = environment["AUTH_BROKER_BASE"].flatMap { $0.isEmpty ? nil : $0 }
+        // Explicit scheme/automation overrides never mix with a saved pair.
+        if server != nil || broker != nil {
+            return Deployment(ircServer: server ?? build.ircServer, authBrokerBase: broker ?? build.authBrokerBase)
+        }
+        return savedOverride(in: defaults) ?? build
+    }
+
+    static let active = resolve(defaults: .standard, environment: ProcessInfo.processInfo.environment, build: buildDefault)
+    static var ircServer: String { active.ircServer }
+    static var authBrokerBase: String { active.authBrokerBase }
 
     /// Host portion of `ircServer`, without the port.
     static var host: String { ircServer.components(separatedBy: ":").first ?? ircServer }
@@ -37,14 +91,8 @@ struct ServerConfig {
     /// drop stale auth state — deployments share a bundle id and keychain.
     static var deploymentID: String { "\(ircServer)|\(authBrokerBase)" }
 
-    /// Resolves a config value: scheme/process env var first (how the
-    /// per-deployment Run schemes set it), then the Info.plist build setting.
-    /// Returns nil for missing/empty values or an unsubstituted `$(VAR)`
-    /// placeholder, so an un-wired build falls back to freeq.at.
-    private static func configValue(_ key: String) -> String? {
-        if let env = ProcessInfo.processInfo.environment[key], !env.isEmpty {
-            return env
-        }
+    /// Ignore unset build settings and unsubstituted `$(VAR)` placeholders.
+    private static func plistValue(_ key: String) -> String? {
         guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String,
               !value.isEmpty, !value.hasPrefix("$(") else { return nil }
         return value
