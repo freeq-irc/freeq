@@ -2943,6 +2943,21 @@ describe('inbound: presence', () => {
   });
 });
 
+describe('inbound: actor-class notice', () => {
+  it('updates the roster but posts no system message for "registered as <class>"', async () => {
+    const { client, ws } = await makeRegistered();
+    const joined: unknown[] = [];
+    const system: unknown[] = [];
+    client.on('memberJoined', (ch, m) => joined.push([ch, m]));
+    client.on('systemMessage', (buf, text) => system.push([buf, text]));
+    ws.recv('@+freeq.at/actor-class=agent :muse!muse@host NOTICE #foo :registered as agent');
+    ws.recv('@+freeq.at/actor-class=agent :muse!muse@host NOTICE #foo :hello from a tagged notice');
+    await flushAsync();
+    expect(joined).toContainEqual(['#foo', { nick: 'muse', actorClass: 'agent' }]);
+    expect(system).toEqual([['#foo', '[muse] hello from a tagged notice']]);
+  });
+});
+
 describe('inbound: spawned agents', () => {
   it("emits agentSpawned on JOIN with +freeq.at/parent tag", async () => {
     const { client, ws } = await makeRegistered();

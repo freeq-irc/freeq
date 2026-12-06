@@ -4054,6 +4054,8 @@ export class FreeqClient extends EventEmitter {
         const noticeActorClass = (msg.tags?.['freeq.at/actor-class'] || msg.tags?.['+freeq.at/actor-class']) as Member['actorClass'] | undefined;
         if (noticeActorClass && from && (target.startsWith('#') || target.startsWith('&'))) {
           this.emit('memberJoined', target, { nick: from, actorClass: noticeActorClass });
+          // Roster metadata sent on every agent connect, not chat.
+          if (/^registered as \S+$/.test(text)) break;
         }
 
         // API bearer (sent by the server immediately after SASL success).
