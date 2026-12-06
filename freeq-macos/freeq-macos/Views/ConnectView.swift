@@ -8,9 +8,20 @@ struct ConnectView: View {
     @State private var showServerSettings = false
 
     var body: some View {
-        VStack(spacing: 32) {
-            Spacer()
+        // Centered when it fits; scrolls instead of clipping in a short window.
+        GeometryReader { proxy in
+            ScrollView {
+                content
+                    .padding(.vertical, 20)
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $showServerSettings) { ServerSettingsSheet() }
+    }
 
+    private var content: some View {
+        VStack(spacing: 32) {
             // Logo area
             VStack(spacing: 12) {
                 Image(systemName: "bubble.left.and.bubble.right.fill")
@@ -62,21 +73,25 @@ struct ConnectView: View {
             }
             .frame(width: 280)
 
-            // Guest connect
-            HStack(spacing: 8) {
-                TextField("Nickname", text: $guestNick)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 160)
-                    .onSubmit { connectGuest() }
+            // Guest connect, with the server it will reach
+            VStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    TextField("Nickname", text: $guestNick)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 160)
+                        .onSubmit { connectGuest() }
 
-                Button("Connect as Guest") {
-                    connectGuest()
+                    Button("Connect as Guest") {
+                        connectGuest()
+                    }
+                    .disabled(guestNick.isEmpty)
                 }
-                .disabled(guestNick.isEmpty)
-            }
 
-            Button("Server: \(appState.serverAddress)…") { showServerSettings = true }
-                .disabled(isLoggingIn)
+                Button("Server: \(appState.serverAddress)…") { showServerSettings = true }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .disabled(isLoggingIn)
+            }
 
             if let error = appState.errorMessage {
                 Text(error)
@@ -85,12 +100,7 @@ struct ConnectView: View {
                     .multilineTextAlignment(.center)
                     .frame(width: 300)
             }
-
-            Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .sheet(isPresented: $showServerSettings) { ServerSettingsSheet() }
     }
 
     private func startLogin() {
