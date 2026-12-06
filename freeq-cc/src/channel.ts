@@ -41,6 +41,10 @@ import {
   FREEQ_TOOL_DESCRIPTION,
   FREEQ_TOOL_NAME,
   FREEQ_TOOL_PARAMETERS,
+  FREEQ_ROOM_TOOL_DESCRIPTION,
+  FREEQ_ROOM_TOOL_NAME,
+  FREEQ_ROOM_TOOL_PARAMETERS,
+  type FreeqRoomToolParams,
   type FreeqToolParams,
 } from "@freeq/harness-kit/tool";
 
@@ -713,6 +717,11 @@ export async function createChannel(opts: ChannelOptions): Promise<Channel> {
         inputSchema: FREEQ_TOOL_PARAMETERS as { type: "object"; [k: string]: unknown },
       },
       {
+        name: FREEQ_ROOM_TOOL_NAME,
+        description: FREEQ_ROOM_TOOL_DESCRIPTION,
+        inputSchema: FREEQ_ROOM_TOOL_PARAMETERS as { type: "object"; [k: string]: unknown },
+      },
+      {
         name: HOOK_TOOL_NAME,
         description:
           "Called by this server's Claude Code hooks (UserPromptSubmit, PreToolUse, PostToolUse, Stop, " +
@@ -731,6 +740,10 @@ export async function createChannel(opts: ChannelOptions): Promise<Channel> {
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
     if (req.params.name === FREEQ_TOOL_NAME) {
       const text = await runtime.runTool(args as unknown as FreeqToolParams);
+      return { content: [{ type: "text", text }] };
+    }
+    if (req.params.name === FREEQ_ROOM_TOOL_NAME) {
+      const text = await runtime.runRoomTool(args as unknown as FreeqRoomToolParams);
       return { content: [{ type: "text", text }] };
     }
     if (req.params.name === UI_TOOL_NAME) {
