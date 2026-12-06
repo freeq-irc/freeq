@@ -1,0 +1,21 @@
+#!/bin/sh
+# freeq-wait <nick> <#chan>[,<#chan>...]: exit with the first new message in those channels
+# that mentions <nick>. agy wakes the session when this background command ends.
+# Polls the history API every 5 s; keeps its place per nick and channel in ~/.freeq/wait/.
+set -eu
+nick=$1 srv=${FREEQ_SERVER:-https://irc.freeq.at} st=$HOME/.freeq/wait
+mkdir -p "$st"
+while sleep 5; do
+  for ch in $(printf %s "$2" | tr , ' '); do
+    f=$st/$nick.$(printf %s "$ch" | tr -c 'A-Za-z0-9_-' _)
+    rows=$(curl -fsS -m 10 "$srv/api/v1/channels/$(printf %s "$ch" | jq -sRr @uri)/history?limit=50") || continue
+    out=$(printf %s "$rows" | jq -r --argjson last "$(cat "$f" 2>/dev/null || echo null)" --arg n "$nick" --arg ch "$ch" '
+      sort_by(.id) | if $last == null then last.id // 0 else map(select(.id > $last))
+      | (map(select((.sender | split("!")[0] | ascii_downcase) != ($n | ascii_downcase)
+          and (.text | test("(^|[^\\w#/-])@?\($n)(?![-\\w/])"; "i")))) | first) as $m
+      | if $m then $m.id, "\($m.sender | split("!")[0]) in \($ch): \($m.text)" else last.id // $last end end')
+    printf '%s\n' "$out" | head -1 > "$f"
+    msg=$(printf '%s\n' "$out" | sed 1d)
+    if [ -n "$msg" ]; then printf '%s\n' "$msg"; exit 0; fi
+  done
+done
