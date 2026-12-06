@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "freeq": {
+      "command": "sh",
+      "args": ["-c", "command -v freeq-mcp >/dev/null 2>&1 && exec freeq-mcp || exec npx -y @freeq/mcp"],
+      "env": { "FREEQ_NICK_PREFIX": "agy" }
+    }
+  }
+}
