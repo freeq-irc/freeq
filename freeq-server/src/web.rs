@@ -5264,7 +5264,9 @@ async fn client_metadata(
     let (web_origin, _) = derive_web_origin(&headers);
     let redirect_uri = format!("{web_origin}/auth/callback");
     let client_id = oauth_client_id(&state, &web_origin, &redirect_uri);
-    let remote_id = !client_id.starts_with(&web_origin) && !client_id.starts_with("http://localhost");
+    // True only when `--oauth-client-id` is in effect and points elsewhere.
+    let remote_id = state.config.oauth_client_id.as_deref() == Some(client_id.as_str())
+        && !same_origin(&client_id, &web_origin);
     // Advertise every scope any flow may request in the metadata.
     let mut scope = freeq_oauth::CLIENT_METADATA_SCOPE.to_string();
     if let Some(ref mgr) = state.media_space {
@@ -5272,14 +5274,13 @@ async fn client_metadata(
         scope.push_str(&crate::media_space::space_scope(&mgr.authority_did));
     }
 
-    Json(serde_json::json!({
+    let mut doc = serde_json::json!({
         "client_id": client_id,
         "client_name": "freeq",
-        // client_uri/logo/tos/policy must share the client_id's host; drop them for a remote client_id.
-        "client_uri": if remote_id { serde_json::Value::Null } else { web_origin.clone().into() },
-        "logo_uri": if remote_id { serde_json::Value::Null } else { format!("{web_origin}/freeq.png").into() },
-        "tos_uri": if remote_id { serde_json::Value::Null } else { web_origin.clone().into() },
-        "policy_uri": if remote_id { serde_json::Value::Null } else { web_origin.clone().into() },
+        "client_uri": web_origin,
+        "logo_uri": format!("{web_origin}/freeq.png"),
+        "tos_uri": web_origin,
+        "policy_uri": web_origin,
         "redirect_uris": [redirect_uri],
         // Advertise the union of scopes any flow may request. The AT
         // Proto OAuth spec requires that scopes used at /authorize time
@@ -5301,17 +5302,49 @@ async fn client_metadata(
         "token_endpoint_auth_method": "none",
         "application_type": "web",
         "dpop_bound_access_tokens": true
-    }))
+    });
+    // The spec ties only `client_uri` to the client_id ("must have the same
+    // hostname as client_id"), so that is the one field a remote client_id
+    // cannot keep. Omit the key: authorization servers reject an explicit null.
+    if remote_id && let Some(obj) = doc.as_object_mut() {
+        obj.remove("client_uri");
+    }
+    Json(doc)
 }
 
 /// The OAuth client_id for a flow from `web_origin`: the configured public
 /// metadata URL (`--oauth-client-id`) unless the origin is loopback, else the
 /// default (`{origin}/client-metadata.json`, or the loopback dev client).
+///
+/// Loopback means localhost, 127.0.0.0/8 or ::1 only. A LAN address
+/// (192.168.x, 10.x) gets the development client by default, but an operator
+/// who set the flag asked for the published client there too.
 fn oauth_client_id(state: &SharedState, web_origin: &str, redirect_uri: &str) -> String {
-    let derived = build_client_id_with_scopes(web_origin, redirect_uri, media_space_scope(state).as_deref());
     match state.config.oauth_client_id.as_deref() {
-        Some(id) if !derived.starts_with("http://localhost") => id.to_string(),
-        _ => derived,
+        Some(id) if !is_loopback_origin(web_origin) => id.to_string(),
+        _ => build_client_id_with_scopes(
+            web_origin,
+            redirect_uri,
+            media_space_scope(state).as_deref(),
+        ),
+    }
+}
+
+/// Whether two URLs share scheme, host and port. Unparseable input is never
+/// the same origin as anything.
+fn same_origin(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a), url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
+    }
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    match url::Url::parse(origin).ok().as_ref().and_then(|u| u.host()) {
+        Some(url::Host::Domain(d)) => d == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
     }
 }
 
@@ -11047,6 +11080,118 @@ mod client_metadata_handler_tests {
         let doc = served(ServerConfig::default(), "irc.example").await;
         assert_eq!(doc.to_string(), baseline("https://irc.example"));
         assert_eq!(doc["client_id"], "https://irc.example/client-metadata.json");
+    }
+
+    const REMOTE: &str = "https://example.com/freeq/client-metadata.json";
+
+    fn with_client_id(id: &str) -> ServerConfig {
+        ServerConfig {
+            oauth_client_id: Some(id.to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn has_null(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Null => true,
+            serde_json::Value::Array(a) => a.iter().any(has_null),
+            serde_json::Value::Object(o) => o.values().any(has_null),
+            _ => false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_remote_client_id_omits_client_uri_and_never_serves_null() {
+        let doc = served(with_client_id(REMOTE), "freeq.example.ts.net").await;
+        assert!(!has_null(&doc), "{doc}");
+        assert!(doc.get("client_uri").is_none(), "{doc}");
+        // Everything else is the document the origin would serve anyway.
+        let mut expected: serde_json::Value =
+            serde_json::from_str(&baseline("https://freeq.example.ts.net")).unwrap();
+        expected["client_id"] = REMOTE.into();
+        expected.as_object_mut().unwrap().remove("client_uri");
+        assert_eq!(doc, expected);
+        assert_eq!(
+            doc["redirect_uris"][0],
+            "https://freeq.example.ts.net/auth/callback"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_id_on_the_serving_origin_keeps_client_uri() {
+        let doc = served(
+            with_client_id("https://irc.example/client-metadata.json"),
+            "irc.example",
+        )
+        .await;
+        assert_eq!(doc.to_string(), baseline("https://irc.example"));
+    }
+
+    /// A host that merely starts with the client_id's host is another origin.
+    #[tokio::test]
+    async fn a_lookalike_host_is_not_the_client_id_origin() {
+        let doc = served(
+            with_client_id("https://irc.example/client-metadata.json"),
+            "irc.example.evil.com",
+        )
+        .await;
+        assert!(doc.get("client_uri").is_none(), "{doc}");
+        assert!(super::same_origin(
+            "https://irc.example/client-metadata.json",
+            "https://irc.example"
+        ));
+        assert!(!super::same_origin(
+            "https://irc.example.evil.com/client-metadata.json",
+            "https://irc.example"
+        ));
+        assert!(!super::same_origin(
+            "https://irc.example/client-metadata.json",
+            "https://irc.example:8443"
+        ));
+    }
+
+    #[tokio::test]
+    async fn loopback_serves_the_development_document_even_when_configured() {
+        for (host, origin) in [
+            ("127.0.0.1:8080", "http://127.0.0.1:8080"),
+            ("localhost:8080", "http://127.0.0.1:8080"),
+        ] {
+            let doc = served(with_client_id(REMOTE), host).await;
+            assert_eq!(doc.to_string(), baseline(origin), "{host}");
+        }
+    }
+
+    /// The flag is an explicit request, so a LAN address honours it instead
+    /// of silently keeping the development client.
+    #[tokio::test]
+    async fn a_lan_origin_honours_the_configured_client_id() {
+        for host in ["192.168.1.5:8080", "10.0.0.7:8080"] {
+            let doc = served(with_client_id(REMOTE), host).await;
+            assert_eq!(doc["client_id"], REMOTE, "{host}");
+            assert!(doc.get("client_uri").is_none(), "{host}: {doc}");
+            assert!(!has_null(&doc), "{host}: {doc}");
+        }
+    }
+
+    #[test]
+    fn only_true_loopback_counts_as_loopback() {
+        for o in [
+            "http://127.0.0.1:8080",
+            "http://127.9.9.9",
+            "http://localhost:8080",
+            "https://[::1]:8080",
+        ] {
+            assert!(super::is_loopback_origin(o), "{o}");
+        }
+        for o in [
+            "http://192.168.1.5:8080",
+            "http://10.0.0.7:8080",
+            "https://irc.example",
+            "https://localhost.evil.com",
+            "not a url",
+        ] {
+            assert!(!super::is_loopback_origin(o), "{o}");
+        }
     }
 
     #[tokio::test]
