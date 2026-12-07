@@ -42,10 +42,13 @@ import { JOURNAL_ENTRY, notesFor } from "@freeq/harness-kit/journal";
 import { homedir } from "node:os";
 import { join as joinPath } from "node:path";
 import { AgentRuntime } from "@freeq/harness-kit/runtime";
+import { adoptSessionKey, displayNick, sessionIdentity } from "@freeq/harness-kit/identity";
 import { FREEQ_ROOM_TOOL_DESCRIPTION, FREEQ_TOOL_DESCRIPTION } from "@freeq/harness-kit/tool";
 import type { Harness } from "@freeq/harness-kit/harness";
 
 export default function (pi: ExtensionAPI): void {
+  /** The nick the launcher asked for, before any session's name replaced it. */
+  const launcherNick = process.env.FREEQ_AGENT_NICK;
   /**
    * The context of the pi event being handled. The harness reads the
    * session's cwd, model, idleness and UI from it; every handler below
@@ -467,21 +470,27 @@ export default function (pi: ExtensionAPI): void {
       warn: () => {},
       debug: () => {},
     });
-    // Opt-in: one agent per pi session (survives rename and resume; traceable to the session id).
-    if (process.env.FREEQ_AGENT_PER_SESSION === "1") process.env.FREEQ_AGENT_KEY = ctx.sessionManager.getSessionId();
-    // Display nick: the session name (/name), else whatever the launcher set (Rex tab label).
-    const sessionName = pi.getSessionName();
-    if (sessionName) process.env.FREEQ_AGENT_NICK = sessionName;
+    // Opt-in (FREEQ_AGENT_PER_SESSION=1): one agent per pi session, which
+    // survives rename and resume. Off, none of this runs and the project's
+    // agent is exactly what it was. `getSessionId` and `getSessionName` are
+    // not in every pi, so both are asked for only if they are there.
+    if (adoptSessionKey(process.env, ctx.sessionManager.getSessionId?.(), true)) {
+      // Display nick: the session name (/name), else whatever the launcher set.
+      const sessionName = pi.getSessionName?.();
+      if (sessionName) process.env.FREEQ_AGENT_NICK = sessionName;
+      else if (launcherNick === undefined) delete process.env.FREEQ_AGENT_NICK;
+      else process.env.FREEQ_AGENT_NICK = launcherNick;
+    }
     await rt.start();
   });
 
-  // /name renames the agent's nick on freeq; the DID stays (it is keyed by session id).
+  // /name renames a per-session agent's nick on freeq; the DID stays. The
+  // project's shared agent is not renamed by naming one session.
   pi.on("session_info_changed", async (event) => {
-    const name = (event as { name?: string }).name?.trim();
-    if (!name || name === process.env.FREEQ_AGENT_NICK) return;
-    process.env.FREEQ_AGENT_NICK = name;
-    const nick = name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^[^A-Za-z]+/, "").slice(0, 30);
-    if (nick) rt.notify(await rt.rename(nick), "info");
+    if (!sessionIdentity()) return;
+    const nick = displayNick((event as { name?: string }).name);
+    if (!nick || nick === displayNick(process.env.FREEQ_AGENT_NICK)) return;
+    rt.notify(await rt.rename(nick), "info");
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
