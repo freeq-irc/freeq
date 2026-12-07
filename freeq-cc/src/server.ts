@@ -18,6 +18,7 @@ const { homedir } = await import("node:os");
 const { join } = await import("node:path");
 const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
 const { setLogger } = await import("@freeq/sdk");
+const { adoptSessionKey } = await import("@freeq/harness-kit/identity");
 const { createChannel } = await import("./channel.js");
 
 const log = (line: string): void => void process.stderr.write(`${line}\n`);
@@ -29,6 +30,11 @@ setLogger({
     if (process.env.FREEQ_CC_DEBUG) log(`freeq-cc sdk: ${[m, ...a].join(" ")}`);
   },
 });
+
+// Opt-in (FREEQ_AGENT_PER_SESSION=1): one agent per Claude Code session, which
+// survives rename and --resume. Without a session id the agent stays the
+// project's.
+adoptSessionKey(process.env, process.env.CLAUDE_CODE_SESSION_ID);
 
 const channel = await createChannel({
   agentDir: process.env.FREEQ_CC_DIR || join(homedir(), ".freeq", "cc"),
