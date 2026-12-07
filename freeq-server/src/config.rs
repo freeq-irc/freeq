@@ -971,7 +971,10 @@ mod tests {
             ("https://example.com", "path"),
             ("https://example.com/", "path"),
             ("https://example.com/client-metadata.json#x", "fragment"),
-            ("https://u:p@example.com/client-metadata.json", "credentials"),
+            (
+                "https://u:p@example.com/client-metadata.json",
+                "credentials",
+            ),
             ("https://example.com:443/client-metadata.json", "normalized"),
             ("https://EXAMPLE.com/client-metadata.json", "normalized"),
         ] {

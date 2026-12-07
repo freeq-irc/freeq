@@ -11038,14 +11038,19 @@ mod oauth_client_id_tests {
     fn loopback_keeps_the_development_client_even_when_configured() {
         let s = state(Some("https://example.com/freeq/client-metadata.json"));
         let o = "http://127.0.0.1:8080";
-        assert!(oauth_client_id(&s, o, &format!("{o}/auth/callback")).starts_with("http://localhost?"));
+        assert!(
+            oauth_client_id(&s, o, &format!("{o}/auth/callback")).starts_with("http://localhost?")
+        );
     }
 
     #[test]
     fn unset_keeps_the_origin_metadata_url() {
         let s = state(None);
         let o = "https://irc.example";
-        assert_eq!(oauth_client_id(&s, o, &format!("{o}/auth/callback")), "https://irc.example/client-metadata.json");
+        assert_eq!(
+            oauth_client_id(&s, o, &format!("{o}/auth/callback")),
+            "https://irc.example/client-metadata.json"
+        );
     }
 }
 
