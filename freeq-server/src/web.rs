@@ -11015,3 +11015,49 @@ mod oauth_client_id_tests {
         assert_eq!(oauth_client_id(&s, o, &format!("{o}/auth/callback")), "https://irc.example/client-metadata.json");
     }
 }
+
+/// What `/client-metadata.json` actually serves. The flag-off cases pin the
+/// document byte for byte: production must not change when
+/// `--oauth-client-id` is unset.
+#[cfg(test)]
+mod client_metadata_handler_tests {
+    use crate::config::ServerConfig;
+
+    async fn served(config: ServerConfig, host: &str) -> serde_json::Value {
+        let state = crate::server::test_state_with_config(config);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("host", host.parse().unwrap());
+        super::client_metadata(axum::extract::State(state), headers)
+            .await
+            .0
+    }
+
+    /// The document `main` served before the flag existed, for `origin`.
+    fn baseline(origin: &str) -> String {
+        let redirect_uri = format!("{origin}/auth/callback");
+        let client_id = freeq_oauth::build_client_id_with_scopes(origin, &redirect_uri, None);
+        let scope = freeq_oauth::CLIENT_METADATA_SCOPE;
+        format!(
+            r#"{{"application_type":"web","client_id":"{client_id}","client_name":"freeq","client_uri":"{origin}","dpop_bound_access_tokens":true,"grant_types":["authorization_code","refresh_token"],"logo_uri":"{origin}/freeq.png","policy_uri":"{origin}","redirect_uris":["{redirect_uri}"],"response_types":["code"],"scope":"{scope}","token_endpoint_auth_method":"none","tos_uri":"{origin}"}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn unset_serves_the_same_document_as_before_for_a_public_origin() {
+        let doc = served(ServerConfig::default(), "irc.example").await;
+        assert_eq!(doc.to_string(), baseline("https://irc.example"));
+        assert_eq!(doc["client_id"], "https://irc.example/client-metadata.json");
+    }
+
+    #[tokio::test]
+    async fn unset_serves_the_same_document_as_before_for_loopback_and_lan() {
+        for (host, origin) in [
+            ("127.0.0.1:8080", "http://127.0.0.1:8080"),
+            ("localhost:8080", "http://127.0.0.1:8080"),
+            ("192.168.1.5:8080", "http://192.168.1.5:8080"),
+        ] {
+            let doc = served(ServerConfig::default(), host).await;
+            assert_eq!(doc.to_string(), baseline(origin), "{host}");
+        }
+    }
+}
