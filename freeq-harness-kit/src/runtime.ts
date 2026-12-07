@@ -2653,6 +2653,9 @@ export class AgentRuntime {
       this.#lockTimer = setInterval(() => {
         void (async () => {
           const stillOurs = await this.lock?.refresh(cwd);
+          // A session that stays up for weeks never reconnects; keep marking
+          // its identity as used so a sibling's prune cannot take it for stale.
+          if (stillOurs !== false && scope.session) this.#markIdentityUsed(this.#botStateDir(cfg, meta.project, scope));
           if (stillOurs === false && this.conn) {
             // Somebody took over deliberately. Stand down rather than fight.
             this.passive = true;
@@ -2902,15 +2905,8 @@ export class AgentRuntime {
     this.conn = conn;
 
     await conn.start();
-    if (scope.session) {
-      // Mark the session identity as used, which is what keeps it from the prune.
-      try {
-        const now = new Date();
-        utimesSync(this.#botStateDir(cfg, meta.project, scope), now, now);
-      } catch {
-        /* not minted (the connect failed before it); nothing to mark */
-      }
-    }
+    // Mark the session identity as used, which is what keeps it from the prune.
+    if (scope.session) this.#markIdentityUsed(this.#botStateDir(cfg, meta.project, scope));
     if (!current()) return this.#connecting ?? `freeq: ${(this.conn ?? conn).describe()}`;
     this.#startMaintenance(cfg);
     return `freeq: ${conn.describe()}`;
@@ -2995,7 +2991,16 @@ export class AgentRuntime {
     await this.lock?.release();
     // A session switch restarts with a new FREEQ_AGENT_KEY, so the next start keys a new lock.
     this.lock = undefined;
-    this.currentProject = undefined;
+  }
+
+  /** Touch a per-session identity's directory: its mtime is what the prune reads as "last used". */
+  #markIdentityUsed(dir: string): void {
+    try {
+      const now = new Date();
+      utimesSync(dir, now, now);
+    } catch {
+      /* not minted (the connect failed before it); nothing to mark */
+    }
   }
 
   /** A run began. A run also counts as life, which is what the stall timeout measures. */

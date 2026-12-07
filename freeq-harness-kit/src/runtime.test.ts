@@ -1776,4 +1776,35 @@ describe("AgentRuntime: per-session agents (FREEQ_AGENT_KEY)", () => {
     expect(Date.now() - statSync(mine).mtimeMs).toBeLessThan(60_000);
     await rt.stop();
   });
+
+  it("keeps a long-lived session's identity marked as used without a reconnect", async () => {
+    // A session up for more than a month never reconnects. A sibling session
+    // starting then must not find its identity stale and delete a live key.
+    process.env.FREEQ_AGENT_KEY = SESSION_A;
+    const mine = join(SESSIONS_ROOT, `pi-test1234-${sessionIdentity()!.key}`);
+    const h = fakeHarness();
+    writeConfig(h.agentDir);
+    const { rt } = recording(h);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await rt.start();
+      mkdirSync(mine, { recursive: true });
+      const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
+      utimesSync(mine, old, old);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(Date.now() - statSync(mine).mtimeMs).toBeLessThan(60_000));
+    } finally {
+      await rt.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stop() leaves the project in place for the project's agent, as it always has", async () => {
+    const h = fakeHarness();
+    writeConfig(h.agentDir);
+    const { rt } = recording(h);
+    await rt.start();
+    await rt.stop();
+    expect(rt.currentProject).toBe("proj");
+  });
 });
