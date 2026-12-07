@@ -97,15 +97,19 @@ describe("collectSessionMeta", () => {
     expect(meta.model).toBe("test-model");
   });
 
-  it("keys the agent by FREEQ_AGENT_KEY when set, so each session is its own agent", async () => {
+  it("reports the project, never the session key, when FREEQ_AGENT_KEY is set", async () => {
+    // The session key selects the identity; what goes out in PRESENCE as
+    // `project=` is still the project, and the session id stays on the machine.
     const cwd = mkdtempSync(join(tmpdir(), "freeq-presence-key-"));
+    const plain = (await collectSessionMeta({ cwd })).project;
     process.env.FREEQ_AGENT_KEY = "019ad3f0-session";
     try {
-      expect((await collectSessionMeta({ cwd })).project).toBe("019ad3f0-session");
+      const meta = await collectSessionMeta({ cwd });
+      expect(meta.project).toBe(plain);
+      expect(JSON.stringify(meta)).not.toContain("019ad3f0");
     } finally {
       delete process.env.FREEQ_AGENT_KEY;
     }
-    expect((await collectSessionMeta({ cwd })).project).not.toBe("019ad3f0-session");
   });
 });
 

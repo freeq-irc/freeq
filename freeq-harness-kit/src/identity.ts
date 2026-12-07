@@ -14,6 +14,8 @@
 
 import { hostname, userInfo } from "node:os";
 import { createHash } from "node:crypto";
+import { readdirSync, rmSync, statSync, type Dirent } from "node:fs";
+import { basename, join } from "node:path";
 
 /** Prefix for bot-kit state dirs and default nicks. */
 export const INSTALL_PREFIX = "pi";
@@ -44,16 +46,20 @@ export function botName(slug: string, prefix = INSTALL_PREFIX): string {
 // nick made presence last-writer-wins and every mention answered twice.
 //
 // The unit is the *project* — the git root, or the directory when there is
-// none — not the pi session id. A session id changes on every launch, so a
-// per-session identity would mint a fresh did:key each morning and nobody
-// could trust or address it. A project identity is stable across restarts,
-// which is what makes it worth trusting. Two windows in one project still
-// share it, which is correct: they are the same agent working on the same
-// thing, and the lock keeps them from both speaking.
+// none — not the harness session id. A session id changes on every launch, so
+// a per-session identity mints a fresh did:key each time and nobody can trust
+// or address it for long. A project identity is stable across restarts, which
+// is what makes it worth trusting. Two windows in one project still share it,
+// which is correct: they are the same agent working on the same thing, and
+// the lock keeps them from both speaking.
 //
 // Every project identity is still delegated by the same owner, so trust that
 // was granted to the person carries to all of them; what differs is the nick
 // and the key.
+//
+// Per-session identities exist as an opt-in (see "Per-session identities"
+// below) for people who run several sessions in one project and want each to
+// be its own participant. The project stays the default for the reason above.
 
 /**
  * A short, URL-and-nick-safe slug for a project name. Hashed rather than
@@ -192,6 +198,151 @@ export function agentNick(
 
 /** The longest nick a rename accepts; what `sanitizeNick` caps a project nick at. */
 export const NICK_MAX = 30;
+
+// ── Per-session identities (opt-in) ─────────────────────────────────────
+//
+// `FREEQ_AGENT_KEY` names a session: the harness sets it to its session id
+// when `FREEQ_AGENT_PER_SESSION=1`, or a launcher sets it directly. When it is
+// set, the session — not the project — selects the keypair, the connection
+// lock and the default nick, so two sessions in one project are two agents.
+//
+// It selects ONLY those. The project is still the project: presence reports
+// the repository name, channels and per-project settings are looked up by it,
+// and the session id itself never leaves the machine — only a short hash of
+// it does, as the nick's suffix.
+//
+// Session identities are throwaway by nature, so they live apart from project
+// identities, under `<bots root>/sessions/`, and ones unused for
+// `SESSION_IDENTITY_TTL_MS` are removed (`pruneSessionIdentities`).
+
+/** Subdirectory of the bots root that holds per-session identities, and nothing else. */
+export const SESSIONS_DIR = "sessions";
+
+/** How long an unused per-session identity is kept. */
+export const SESSION_IDENTITY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+export interface SessionIdentity {
+  /** Names the state directory and the lock: a hash, never the raw session id. */
+  key: string;
+  /** The short suffix that tells this session's default nick from its siblings'. */
+  tag: string;
+}
+
+/**
+ * The per-session identity `FREEQ_AGENT_KEY` asks for, or undefined when it is
+ * unset, in which case the project names the identity as it always has.
+ *
+ * The literal strings `undefined` and `null` count as unset: they are what a
+ * careless `env.X = String(missing)` leaves behind, and treating them as a key
+ * would make every such session the same agent.
+ */
+export function sessionIdentity(env: NodeJS.ProcessEnv = process.env): SessionIdentity | undefined {
+  const raw = env.FREEQ_AGENT_KEY?.trim();
+  if (!raw || raw === "undefined" || raw === "null") return undefined;
+  const key = createHash("sha256").update(raw).digest("hex").slice(0, 12);
+  return { key, tag: key.slice(0, 4) };
+}
+
+/**
+ * The harness's half of the opt-in: with `FREEQ_AGENT_PER_SESSION=1`, key the
+ * agent by the harness's own session id. Returns whether a per-session
+ * identity is in effect afterwards.
+ *
+ * A key the launcher already set is kept unless `replace` (for a harness
+ * whose process outlives a session, where the key in the environment may be
+ * the previous session's). No session id means no key is set, and the agent
+ * stays the project's — never a key shared by every session that lacks one.
+ */
+export function adoptSessionKey(
+  env: NodeJS.ProcessEnv,
+  sessionId: string | undefined,
+  replace = false,
+): boolean {
+  const id = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (env.FREEQ_AGENT_PER_SESSION === "1" && id && (replace || !sessionIdentity(env))) {
+    env.FREEQ_AGENT_KEY = id;
+  }
+  return sessionIdentity(env) !== undefined;
+}
+
+/**
+ * Coerce a display name (a tab label, a session name) into a nick, or
+ * undefined when nothing usable survives. Unlike `/freeq nick`, nobody typed
+ * this as a nick, so it is coerced rather than refused.
+ */
+export function displayNick(raw: string | undefined): string | undefined {
+  const nick = (raw ?? "")
+    .trim()
+    .replace(/[^A-Za-z0-9_-]+/g, "-")
+    .replace(/^[^A-Za-z]+/, "")
+    .slice(0, NICK_MAX)
+    .replace(/-+$/, "");
+  return nick && !nickProblem(nick) ? nick : undefined;
+}
+
+/**
+ * The nick a per-session agent registers with: `FREEQ_AGENT_NICK` when the
+ * launcher or the harness named the session, else the project agent's nick
+ * with the session's tag appended (`cc-freeq-3fa9`).
+ */
+export function sessionNick(
+  session: SessionIdentity,
+  projectAgentNick: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const named = displayNick(env.FREEQ_AGENT_NICK);
+  if (named) return named;
+  const head = projectAgentNick.slice(0, NICK_MAX - 1 - session.tag.length).replace(/-+$/, "");
+  return `${head}-${session.tag}`;
+}
+
+/**
+ * Remove per-session identities nobody has used for `ttlMs`.
+ *
+ * `sessionsRoot` must be a directory named `SESSIONS_DIR`: project identities
+ * live one level up, and a prune that could be pointed at them would delete
+ * keys people trust. Only directories whose name starts with `prefix` (this
+ * harness and installation) are considered, `keep` is never removed, and
+ * "used" is the newest of the directory's and its key file's mtimes — the
+ * runtime touches the directory on every connect.
+ *
+ * Returns the names removed. Best-effort: a directory that cannot be read or
+ * removed is left for next time.
+ */
+export function pruneSessionIdentities(
+  sessionsRoot: string,
+  opts: { prefix: string; keep?: string; now?: number; ttlMs?: number },
+): string[] {
+  if (basename(sessionsRoot) !== SESSIONS_DIR || !opts.prefix) return [];
+  const now = opts.now ?? Date.now();
+  const ttl = opts.ttlMs ?? SESSION_IDENTITY_TTL_MS;
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(sessionsRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const removed: string[] = [];
+  for (const entry of entries) {
+    // isDirectory() is false for a symlink, so a link out of here is never followed.
+    if (!entry.isDirectory() || !entry.name.startsWith(opts.prefix) || entry.name === opts.keep) continue;
+    const dir = join(sessionsRoot, entry.name);
+    try {
+      let used = statSync(dir).mtimeMs;
+      try {
+        used = Math.max(used, statSync(join(dir, "agent.key")).mtimeMs);
+      } catch {
+        /* no key yet */
+      }
+      if (now - used <= ttl) continue;
+      rmSync(dir, { recursive: true, force: true });
+      removed.push(entry.name);
+    } catch {
+      /* leave it for next time */
+    }
+  }
+  return removed;
+}
 
 /**
  * Why `nick` cannot be an agent's name, or undefined when it can. Checked

@@ -155,6 +155,11 @@ export interface ConnectionOptions {
    * `rename`), registered exactly as it is: no project appended.
    */
   exactNick?: string;
+  /**
+   * Per-session identity (`sessionIdentity().key`): names the keypair in place
+   * of the project. `meta.project` stays the project for everything else.
+   */
+  identityKey?: string;
   channels: string[];
   meta: SessionMeta;
   /** Where bot-kit stores identity/delegation. Tests override this. */
@@ -347,7 +352,7 @@ export class FreeqConnection {
         // nick, making it a stranger to everyone who trusts it.
         name: resolveBotName(
           this.#opts.slug,
-          this.#meta.project,
+          this.#opts.identityKey ?? this.#meta.project,
           (n) => existsSync(join(this.#opts.root ?? defaultBotsRoot(), n)),
           this.#names.name,
         ),
@@ -711,8 +716,13 @@ export class FreeqConnection {
     // "chad-bot-freeq" is present should still get an answer. That long
     // form was also the generated name before `agentNick` shortened it, so
     // it keeps answering to the name people already knew.
-    const base = this.#opts.nick ?? defaultNick(this.#opts.slug, this.#names.name);
-    names.add(projectNick(base, this.#meta.project, this.#names.name));
+    // Not for a per-session agent: that name belongs to the project's agent,
+    // and every session in the project answering to it is one mention
+    // answered once per session.
+    if (!this.#opts.identityKey) {
+      const base = this.#opts.nick ?? defaultNick(this.#opts.slug, this.#names.name);
+      names.add(projectNick(base, this.#meta.project, this.#names.name));
+    }
     for (const name of names) {
       const hit = matchMention(name, text);
       if (hit) return hit.stripped;

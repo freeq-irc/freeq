@@ -14,10 +14,10 @@
  * calls the `on…` methods here from its own events.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, utimesSync } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join as joinPath } from "node:path";
+import { basename, join as joinPath } from "node:path";
 
 import {
   loadConfig,
@@ -35,7 +35,19 @@ import {
   type Mode,
   type Tier,
 } from "./config.js";
-import { agentNick, defaultNick, deriveInstallSlug, isDid, nickProblem, resolveBotName } from "./identity.js";
+import {
+  SESSIONS_DIR,
+  agentNick,
+  defaultNick,
+  deriveInstallSlug,
+  isDid,
+  nickProblem,
+  pruneSessionIdentities,
+  resolveBotName,
+  sessionIdentity,
+  sessionNick,
+  type SessionIdentity,
+} from "./identity.js";
 import { isTerminal, loadOrCreateIdentity } from "@freeq/bot-kit";
 import {
   agentInstructions,
@@ -59,14 +71,6 @@ import { collectSessionMeta, describeMeta } from "./presence.js";
 import { FreeqConnection, type BotFactory, type InboundAsk } from "./connection.js";
 import { httpOriginFor, resolveRoomTarget, sameHost, shareText, type RoomLine, type RoomsFactory } from "./rooms.js";
 import { ConnectionLock } from "./lock.js";
-
-/** Display nick for a per-session agent (FREEQ_AGENT_NICK, e.g. the tab name). Renaming it never changes the DID. */
-function sessionNick(): string | undefined {
-  const raw = process.env.FREEQ_AGENT_NICK?.trim();
-  if (!raw) return undefined;
-  const nick = raw.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^[^A-Za-z]+/, "").slice(0, 30);
-  return nick && !nickProblem(nick) ? nick : undefined;
-}
 import {
   HandoffStore,
   OfferQueue,
@@ -109,6 +113,18 @@ import type { Harness, InboundCard, NoticeLevel } from "./harness.js";
 import { FREEQ_ROOM_TOOL_NAME, FREEQ_TOOL_NAME, type FreeqRoomToolParams, type FreeqToolParams } from "./tool.js";
 import { formatDoctor, runDoctor, type DoctorLine } from "./doctor.js";
 import type { HarnessNames } from "./names.js";
+
+/** What names an agent's keypair and connection slot; see `#identityScope`. */
+interface IdentityScope {
+  /** Set when the session, not the project, is the agent. */
+  session?: SessionIdentity;
+  /** What `resolveBotName` is given: the project, or the session's key. */
+  key: string | undefined;
+  /** Where the state directory lives. */
+  root: string;
+  /** What the connection lock is named after. */
+  lockName: string | undefined;
+}
 
 /** Root of freeq state on this machine — bot-kit's `~/.freeq`. */
 export const FREEQ_ROOT = joinPath(homedir(), ".freeq");
@@ -1746,9 +1762,8 @@ export class AgentRuntime {
         // connection: it will find the slot gone and go passive.
         // Same project as the slot we would claim on connect.
         const takeoverMeta = await collectSessionMeta({ cwd: this.harness.cwd(), model: this.harness.modelId() });
-        const holder = await (this.lock ??= new ConnectionLock(
-          ConnectionLock.pathFor(this.agentDir, takeoverMeta.project),
-        )).read();
+        const lockPath = ConnectionLock.pathFor(this.agentDir, this.#identityScope(takeoverMeta.project).lockName);
+        const holder = await (this.lock ??= new ConnectionLock(lockPath)).read();
         const ok = await this.harness.confirm(
           "freeq: take over the connection",
           `The connection is held by${holder?.label ? ` ${holder.label}` : ` another ${this.names.name} session`}` +
@@ -1760,7 +1775,7 @@ export class AgentRuntime {
         // this window never held untouched, and connect() would then refuse.
         await this.lock.takeOver(this.harness.cwd());
         // Force a fresh claim by clearing any stale in-memory state.
-        this.lock = new ConnectionLock(ConnectionLock.pathFor(this.agentDir, takeoverMeta.project));
+        this.lock = new ConnectionLock(lockPath);
         // connect() stops the held connection, and waits for it, before the
         // fresh one; a connect still running is replaced through it.
         const message = await this.connect("takeover");
@@ -2263,10 +2278,12 @@ export class AgentRuntime {
   async doctor(): Promise<DoctorLine[]> {
     const project =
       this.currentProject ?? (await collectSessionMeta({ cwd: this.harness.cwd(), model: this.harness.modelId() })).project;
+    const scope = this.#identityScope(project);
     const lines = await runDoctor({
       agentDir: this.harness.agentDir,
-      botsRoot: BOTS_ROOT,
+      botsRoot: scope.root,
       project,
+      identityKey: scope.session?.key,
       names: this.names,
       conn: this.conn,
       passive: this.passive,
@@ -2347,17 +2364,44 @@ export class AgentRuntime {
     return this.config;
   }
 
-  /** Where bot-kit keeps this project's state, named after the install and
-   *  the project. */
-  #botStateDir(cfg: FreeqConfig, project: string | undefined): string {
+  /**
+   * What names this agent's keypair and connection slot: the project, or the
+   * session when `FREEQ_AGENT_KEY` opts into per-session agents. Nothing else
+   * keys off it — channels, presence and per-project settings stay the
+   * project's (see identity.ts, "Per-session identities").
+   */
+  #identityScope(project: string | undefined): IdentityScope {
+    const session = sessionIdentity();
+    return session
+      ? { session, key: session.key, root: joinPath(BOTS_ROOT, SESSIONS_DIR), lockName: `session-${session.key}` }
+      : { key: project, root: BOTS_ROOT, lockName: project };
+  }
+
+  /** The nick this agent registers as when it was given one, else undefined
+   *  for the generated name. A per-session agent always has one. */
+  #exactNick(cfg: FreeqConfig, project: string | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
+    const named = nickForProject(cfg, project);
+    const session = sessionIdentity();
+    if (!session) return named;
+    const base = named ?? agentNick(cfg.nick, cfg.install ?? deriveInstallSlug(), project, this.names.name);
+    return sessionNick(session, base, env);
+  }
+
+  /** Where bot-kit keeps this agent's state, named after the install and
+   *  the project (or the session). */
+  #botStateDir(
+    cfg: FreeqConfig,
+    project: string | undefined,
+    scope: Pick<IdentityScope, "key" | "root"> = this.#identityScope(project),
+  ): string {
     const slug = cfg.install ?? deriveInstallSlug();
     const name = resolveBotName(
       slug,
-      project,
-      (n: string) => existsSync(joinPath(BOTS_ROOT, n)),
+      scope.key,
+      (n: string) => existsSync(joinPath(scope.root, n)),
       this.names.name,
     );
-    return joinPath(BOTS_ROOT, name);
+    return joinPath(scope.root, name);
   }
 
   /** This project's identity as its key file holds it, and where that file
@@ -2387,9 +2431,13 @@ export class AgentRuntime {
   async #projectIsKnown(cfg: FreeqConfig): Promise<boolean> {
     const meta = await collectSessionMeta({ cwd: this.harness.cwd(), model: this.harness.modelId() });
     this.currentProject = meta.project;
-    if (process.env.FREEQ_AGENT_KEY) return true; // per-session agents always connect
     if (meta.project && cfg.projects?.[meta.project]) return true;
     if (existsSync(this.#botStateDir(cfg, meta.project))) return true;
+    // A per-session agent connects on sight exactly where the project's agent
+    // would: its own state (above) or the project's counts, a scratch
+    // directory still waits for a reason. Without this every session started
+    // anywhere would mint a key and register a nick.
+    if (existsSync(this.#botStateDir(cfg, meta.project, { key: meta.project, root: BOTS_ROOT }))) return true;
     // A git checkout is somewhere someone means to keep working; a bare
     // directory is usually somewhere they are trying something out.
     return !!meta.repo || !!meta.branch;
@@ -2585,7 +2633,8 @@ export class AgentRuntime {
     const cwd = this.harness.cwd();
     const meta = await collectSessionMeta({ cwd, model: this.harness.modelId() });
     this.currentProject = meta.project;
-    this.lock ??= new ConnectionLock(ConnectionLock.pathFor(this.agentDir, meta.project));
+    const scope = this.#identityScope(meta.project);
+    this.lock ??= new ConnectionLock(ConnectionLock.pathFor(this.agentDir, scope.lockName));
     const claim = await this.lock.acquire(cwd);
     if (!claim.held) {
       this.passive = true;
@@ -2620,9 +2669,10 @@ export class AgentRuntime {
       ownerDid,
       server: cfg.server,
       slug: cfg.install ?? deriveInstallSlug(),
-      root: BOTS_ROOT,
+      root: scope.root,
       nick: cfg.nick,
-      exactNick: nickForProject(cfg, meta.project) ?? sessionNick(),
+      exactNick: this.#exactNick(cfg, meta.project),
+      identityKey: scope.session?.key,
       creatorKeyPath: await existingCreatorKey(cfg),
       // Per-project: a music repo and a work repo are different agents and
       // belong in different rooms. Falls back to the global list.
@@ -2852,6 +2902,15 @@ export class AgentRuntime {
     this.conn = conn;
 
     await conn.start();
+    if (scope.session) {
+      // Mark the session identity as used, which is what keeps it from the prune.
+      try {
+        const now = new Date();
+        utimesSync(this.#botStateDir(cfg, meta.project, scope), now, now);
+      } catch {
+        /* not minted (the connect failed before it); nothing to mark */
+      }
+    }
     if (!current()) return this.#connecting ?? `freeq: ${(this.conn ?? conn).describe()}`;
     this.#startMaintenance(cfg);
     return `freeq: ${conn.describe()}`;
@@ -2878,6 +2937,17 @@ export class AgentRuntime {
       this.dormant = true;
       this.stateChanged();
       return;
+    }
+    // Per-session identities are throwaway; drop the ones nobody has used in
+    // a month, never this session's own and never a project's (those are not
+    // under the sessions directory at all).
+    const scope = this.#identityScope(this.currentProject);
+    if (scope.session) {
+      const mine = this.#botStateDir(cfg, this.currentProject, scope);
+      pruneSessionIdentities(scope.root, {
+        prefix: `${this.names.name}-${cfg.install ?? deriveInstallSlug()}-`,
+        keep: basename(mine),
+      });
     }
     this.#tellUnlessOnline(await this.connect());
 
@@ -3209,7 +3279,15 @@ export class AgentRuntime {
     const project =
       this.currentProject ?? (await collectSessionMeta({ cwd: this.harness.cwd(), model: this.harness.modelId() })).project;
     if (!project) return "freeq: cannot rename — this session has no project to name the agent for.";
-    const target = nick ?? agentNick(cfg.nick, cfg.install ?? deriveInstallSlug(), project, this.names.name);
+    // A per-session agent's name is the session's, not the project's: it is
+    // never written to the project's settings, where it would rename the
+    // shared project agent for every later session.
+    const session = sessionIdentity();
+    const target =
+      nick ??
+      (session
+        ? this.#exactNick(cfg, project, {})!
+        : agentNick(cfg.nick, cfg.install ?? deriveInstallSlug(), project, this.names.name));
     const problem = nickProblem(target);
     if (problem) return `freeq: cannot rename to ${JSON.stringify(target)} — ${problem}.`;
     const before = this.conn?.nick;
@@ -3220,9 +3298,15 @@ export class AgentRuntime {
       live = before && before !== target ? ` (was ${before})` : "";
       this.conn.announceAll();
     }
-    const next = withProjectNick(cfg, project, nick);
-    await saveConfig(this.agentDir, next);
-    this.config = next;
+    if (session) {
+      // Kept for this process's reconnects only.
+      if (nick) process.env.FREEQ_AGENT_NICK = nick;
+      else delete process.env.FREEQ_AGENT_NICK;
+    } else {
+      const next = withProjectNick(cfg, project, nick);
+      await saveConfig(this.agentDir, next);
+      this.config = next;
+    }
     this.stateChanged();
     return this.conn?.state === "online"
       ? `freeq: this agent is now ${target}${live}. Same DID; mention it as ${target}.`

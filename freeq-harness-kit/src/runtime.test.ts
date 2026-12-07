@@ -1,6 +1,8 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { parseStatus } from "./presence.js";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { SESSIONS_DIR, sessionIdentity } from "./identity.js";
+import { TEST_HOME } from "./test-setup.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentRuntime, httpOriginFor, type RuntimeOptions } from "./runtime.js";
@@ -1570,6 +1572,208 @@ describe("AgentRuntime: /freeq on in a dormant project", () => {
     // The connection's own line for the refused connect, once.
     expect(h.notices.filter((n) => /could not connect|authentication failed/.test(n.text))).toHaveLength(1);
     expect(stuck(h.notices)).toEqual([]);
+    await rt.stop();
+  });
+});
+
+describe("AgentRuntime: per-session agents (FREEQ_AGENT_KEY)", () => {
+  const SESSION_A = "019ad3f0-1234-7abc-9def-00000000000a";
+  const SESSION_B = "019ad3f0-1234-7abc-9def-00000000000b";
+  const SESSIONS_ROOT = join(TEST_HOME, ".freeq", "bots", SESSIONS_DIR);
+  type Created = Parameters<NonNullable<RuntimeOptions["botFactory"]>>[0];
+
+  afterEach(() => {
+    delete process.env.FREEQ_AGENT_KEY;
+    delete process.env.FREEQ_AGENT_NICK;
+  });
+
+  /** A runtime whose bots are recorded as the kit asked for them. */
+  function recording(h: ReturnType<typeof fakeHarness>) {
+    const created: Created[] = [];
+    const bots: FakeBot[] = [];
+    const rt = new AgentRuntime(h.harness, {
+      botFactory: async (o) => {
+        created.push(o);
+        const bot = new FakeBot();
+        bot.nickValue = o.nick;
+        bots.push(bot);
+        return bot;
+      },
+    });
+    return { rt, created, bots };
+  }
+
+  it("is the project's agent, untouched, when the key is not set", async () => {
+    // FREEQ_AGENT_NICK alone is not the opt-in: it names a session's agent,
+    // and without a session there is only the project's.
+    process.env.FREEQ_AGENT_NICK = "some-tab";
+    const h = fakeHarness();
+    writeConfig(h.agentDir);
+    const { rt, created } = recording(h);
+    await rt.start();
+    expect(created[0]).toMatchObject({ name: "pi-test1234-proj", nick: "pi-proj", root: join(TEST_HOME, ".freeq", "bots") });
+    expect(existsSync(join(h.agentDir, "freeq-connection-proj.lock"))).toBe(true);
+    await rt.stop();
+  });
+
+  it("keys the identity, lock and nick by the session, and nothing else", async () => {
+    process.env.FREEQ_AGENT_KEY = SESSION_A;
+    const { key, tag } = sessionIdentity()!;
+    const h = fakeHarness();
+    // The project is pinned to its own channels; the global list differs.
+    writeConfig(h.agentDir, { channels: ["#global"], projects: { proj: { channels: ["#pinned"] } } });
+    const { rt, created } = recording(h);
+    await rt.start();
+
+    expect(rt.conn?.state).toBe("online");
+    const o = created[0]!;
+    // Its own keypair, apart from every project's.
+    expect(o.name).toBe(`pi-test1234-${key}`);
+    expect(o.root).toBe(SESSIONS_ROOT);
+    expect(o.nick).toBe(`pi-proj-${tag}`);
+    expect(existsSync(join(h.agentDir, `freeq-connection-session-${key}.lock`))).toBe(true);
+    expect(existsSync(join(h.agentDir, "freeq-connection-proj.lock"))).toBe(false);
+    // The project is still the project: its channel pin holds, and presence
+    // reports it. The session id itself is nowhere in what goes on the wire.
+    expect(o.channels).toEqual(["#pinned"]);
+    expect(rt.currentProject).toBe("proj");
+    expect(parseStatus(o.initialStatus)?.project).toBe("proj");
+    expect(JSON.stringify(o)).not.toContain("019ad3f0");
+    await rt.stop();
+  });
+
+  it("honours a project pinned to no channels", async () => {
+    process.env.FREEQ_AGENT_KEY = SESSION_A;
+    const h = fakeHarness();
+    writeConfig(h.agentDir, { channels: ["#global"], projects: { proj: { channels: [] } } });
+    const { rt, created } = recording(h);
+    await rt.start();
+    expect(created[0]!.channels).toEqual([]);
+    await rt.stop();
+  });
+
+  it("makes two sessions in one project two agents that do not block each other", async () => {
+    const h = fakeHarness();
+    writeConfig(h.agentDir);
+    const second = fakeHarness({ agentDir: h.agentDir, cwd: h.harness.cwd });
+
+    process.env.FREEQ_AGENT_KEY = SESSION_A;
+    const a = recording(h);
+    await a.rt.start();
+    process.env.FREEQ_AGENT_KEY = SESSION_B;
+    const b = recording(second);
+    await b.rt.start();
+
+    expect(a.rt.conn?.state).toBe("online");
+    expect(b.rt.conn?.state).toBe("online");
+    expect(b.rt.passive).toBe(false);
+    expect(b.created[0]!.name).not.toBe(a.created[0]!.name);
+    expect(b.created[0]!.nick).not.toBe(a.created[0]!.nick);
+
+    await b.rt.stop();
+    process.env.FREEQ_AGENT_KEY = SESSION_A;
+    await a.rt.stop();
+  });
+
+  it("stays dormant where the project's agent would, and mints nothing", async () => {
+    // A scratch directory: no settings for it, no identity, not a checkout.
+    // "Per-session agents always connect" minted a permanent key and nick
+    // for every session started anywhere.
+    process.env.FREEQ_AGENT_KEY = SESSION_A;
+    const h = fakeHarness();
+    writeConfig(h.agentDir, { projects: undefined });
+    const { rt, created } = recording(h);
+    await rt.start();
+    expect(rt.dormant).toBe(true);
+    expect(created).toEqual([]);
+    expect(rt.conn).toBeUndefined();
+    // A reason still connects it, as in project mode.
+    await rt.runCommand("mute");
+    expect(rt.conn?.state).toBe("online");
+    expect(created[0]!.root).toBe(SESSIONS_ROOT);
+    await rt.stop();
+  });
+
+  it("connects on sight in a scratch directory once the session has an identity", async () => {
+    process.env.FREEQ_AGENT_KEY = SESSION_B;
+    const h = fakeHarness();
+    writeConfig(h.agentDir, { projects: undefined });
+    mkdirSync(join(SESSIONS_ROOT, `pi-test1234-${sessionIdentity()!.key}`), { recursive: true });
+    const { rt } = recording(h);
+    await rt.start();
+    expect(rt.dormant).toBe(false);
+    expect(rt.conn?.state).toBe("online");
+    await rt.stop();
+  });
+
+  it("registers as FREEQ_AGENT_NICK, coerced into a nick", async () => {
+    process.env.FREEQ_AGENT_KEY = SESSION_A;
+    process.env.FREEQ_AGENT_NICK = "review tab (2)";
+    const h = fakeHarness();
+    writeConfig(h.agentDir);
+    const { rt, created } = recording(h);
+    await rt.start();
+    expect(created[0]!.nick).toBe("review-tab-2");
+    await rt.stop();
+  });
+
+  it("renames only this session's agent: nothing is written to the project's settings", async () => {
+    process.env.FREEQ_AGENT_KEY = SESSION_A;
+    const { tag } = sessionIdentity()!;
+    const h = fakeHarness();
+    writeConfig(h.agentDir);
+    const before = readFileSync(join(h.agentDir, "freeq.json"), "utf8");
+    const { rt, created, bots } = recording(h);
+    await rt.start();
+    const answersNick = (bot: FakeBot): void => {
+      bot.client.raw = (line: string) => {
+        const m = /^NICK (\S+)$/.exec(line);
+        if (!m) return;
+        bot.nickValue = m[1]!;
+        bot.emit("nickChanged", m[1]);
+      };
+    };
+    answersNick(bots[0]!);
+
+    expect(await rt.rename("claude")).toBe(`freeq: this agent is now claude (was pi-proj-${tag}). Same DID; mention it as claude.`);
+    expect(readFileSync(join(h.agentDir, "freeq.json"), "utf8")).toBe(before);
+    // It keeps the name across a reconnect in this process...
+    await rt.connect("again");
+    expect(created.at(-1)!.nick).toBe("claude");
+    // ...and reset goes back to the session's generated name, not the project's.
+    answersNick(bots.at(-1)!);
+    expect(await rt.rename(undefined)).toContain(`this agent is now pi-proj-${tag}`);
+    expect(process.env.FREEQ_AGENT_NICK).toBeUndefined();
+    expect(readFileSync(join(h.agentDir, "freeq.json"), "utf8")).toBe(before);
+    await rt.stop();
+  });
+
+  it("prunes session identities unused for a month, and never a project's or its own", async () => {
+    process.env.FREEQ_AGENT_KEY = SESSION_A;
+    const old = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
+    const aged = (dir: string): string => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "agent.key"), "seed");
+      utimesSync(join(dir, "agent.key"), old, old);
+      utimesSync(dir, old, old);
+      return dir;
+    };
+    const stale = aged(join(SESSIONS_ROOT, "pi-test1234-0123456789ab"));
+    const mine = aged(join(SESSIONS_ROOT, `pi-test1234-${sessionIdentity()!.key}`));
+    const project = aged(join(TEST_HOME, ".freeq", "bots", "pi-test1234-oldproject"));
+    const otherHarness = aged(join(SESSIONS_ROOT, "cc-test1234-0123456789ab"));
+
+    const h = fakeHarness();
+    writeConfig(h.agentDir);
+    const { rt } = recording(h);
+    await rt.start();
+
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(join(project, "agent.key"))).toBe(true);
+    expect(existsSync(otherHarness)).toBe(true);
+    expect(existsSync(mine)).toBe(true);
+    // Connecting marked this session's identity as used.
+    expect(Date.now() - statSync(mine).mtimeMs).toBeLessThan(60_000);
     await rt.stop();
   });
 });
