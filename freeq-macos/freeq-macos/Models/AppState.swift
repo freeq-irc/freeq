@@ -1272,6 +1272,7 @@ class AppState {
             self.p2pEndpointId = try p2p.endpointId()
         } catch {
             // P2P is optional — don't show error
+            Log.p2p.warning("P2P startup failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -2700,7 +2701,10 @@ extension AppState {
             incrementUnread("p2p:\(short)")
 
         case .error(let message):
-            errorMessage = "P2P: \(message)"
+            // Background P2P subsystem errors (such as unsolicited inbound QUIC
+            // handshakes failing authentication) are non-fatal and optional —
+            // log them instead of popping a blocking modal Error alert.
+            Log.p2p.error("P2P error: \(message, privacy: .public)")
         }
     }
 }
