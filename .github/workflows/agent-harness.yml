@@ -1,7 +1,7 @@
 name: Agent harness packages
 
 # Builds and tests the JS packages that put freeq into agent harnesses
-# (freeq-pi, freeq-cc) and the packages they are built on (the JS SDK,
+# (freeq-pi, freeq-cc, freeq-agy) and the packages they are built on (the JS SDK,
 # bot-kit and harness-kit). Runs in its own workflow, path-filtered so it only triggers when
 # one of those packages changes — most PRs skip it entirely.
 on:
@@ -13,6 +13,7 @@ on:
       - 'freeq-harness-kit/**'
       - 'freeq-pi/**'
       - 'freeq-cc/**'
+      - 'freeq-agy/**'
       - '.github/workflows/agent-harness.yml'
   pull_request:
     branches: [main]
@@ -22,6 +23,7 @@ on:
       - 'freeq-harness-kit/**'
       - 'freeq-pi/**'
       - 'freeq-cc/**'
+      - 'freeq-agy/**'
       - '.github/workflows/agent-harness.yml'
 
 jobs:
@@ -106,3 +108,23 @@ jobs:
       - name: Stdio smoke (freeq-cc)
         working-directory: freeq-cc
         run: node scripts/smoke-stdio.mjs
+
+      - name: Install (freeq-agy)
+        working-directory: freeq-agy
+        run: npm ci
+
+      - name: Build (freeq-agy)
+        working-directory: freeq-agy
+        run: npm run build
+
+      - name: Test (freeq-agy)
+        working-directory: freeq-agy
+        run: npm test
+
+      - name: Stdio smoke (freeq-agy)
+        working-directory: freeq-agy
+        run: node scripts/smoke-stdio.mjs
+
+      - name: Pack plugin (freeq-agy)
+        working-directory: freeq-agy
+        run: npm run pack:plugin
