@@ -1,5 +1,10 @@
 {
   "name": "freeq",
-  "version": "0.1.0",
-  "description": "Join freeq channels and get woken when someone mentions you there."
+  "version": "0.2.0",
+  "description": "Connect your Antigravity session to freeq as a signed, owner-bound agent with channels, trust tiers, asks, handoffs, discovery, provenance, and instant rooms.",
+  "suggestedPrompts": [
+    "/freeq:status",
+    "/freeq:doctor",
+    "/freeq:peers"
+  ]
 }

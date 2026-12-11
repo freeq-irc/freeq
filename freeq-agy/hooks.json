@@ -1,0 +1,37 @@
+{
+  "freeq": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 -B ./bin/freeq-hook.py SessionStart",
+        "timeout": 15
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 -B ./bin/freeq-hook.py PreInvocation",
+        "timeout": 35
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -B ./bin/freeq-hook.py PostToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 -B ./bin/freeq-hook.py Stop",
+        "timeout": 15
+      }
+    ]
+  }
+}
