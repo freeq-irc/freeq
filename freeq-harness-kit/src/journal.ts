@@ -20,6 +20,9 @@
  * agree on it.
  */
 
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
+
 /** The custom entry type under which notes are appended. */
 export const JOURNAL_ENTRY = "freeq-task-note";
 
@@ -91,4 +94,37 @@ export function resumePreamble(notes: TaskNote[]): string {
     `:\n${lines.join("\n")}\n\n` +
     `Continue from there. Do not redo work these notes say is done.`
   );
+}
+
+/**
+ * The task journal, in a file. Harnesses without a session log they can write
+ * to (such as freeq-cc and freeq-agy) append notes to one JSON-lines file per
+ * project identity, in the same shape pi's entries have, and read them back
+ * with `notesFor`. Unlike a session log, the file outlives the session, which
+ * is what resume after a restart needs.
+ */
+export class FileJournal {
+  constructor(private readonly path: () => string) {}
+
+  append(note: TaskNote): void {
+    const file = this.path();
+    mkdirSync(dirname(file), { recursive: true });
+    const entry: EntryLike = { type: "custom", customType: JOURNAL_ENTRY, data: note };
+    appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  }
+
+  read(taskId: string): TaskNote[] {
+    const file = this.path();
+    if (!existsSync(file)) return [];
+    const entries: EntryLike[] = [];
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        entries.push(JSON.parse(line) as EntryLike);
+      } catch {
+        /* a torn last line from a crash; the rest still counts */
+      }
+    }
+    return notesFor(entries, taskId);
+  }
 }
