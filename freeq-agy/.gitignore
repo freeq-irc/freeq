@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-plugin/
+!bin/
+!bin/**
+__pycache__/
+*.pyc
