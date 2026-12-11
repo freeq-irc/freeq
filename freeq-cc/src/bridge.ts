@@ -13,24 +13,13 @@
  * with the agent's session key like any other message it sends.
  */
 
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-
-import { channelsForProject } from "@freeq/harness-kit/config";
+import { COMMIT_COMMAND, GitProvenance, PR_COMMAND } from "@freeq/harness-kit/git-provenance";
 import type { AgentRuntime } from "@freeq/harness-kit/runtime";
 
-const exec = promisify(execFile);
+export { COMMIT_COMMAND, PR_COMMAND };
 
 /** A team task subject that asks to be posted to freeq as open work. */
 export const FREEQ_TASK_PREFIX = /^\s*freeq:\s*/i;
-
-/** A shell command that makes a commit. */
-export const COMMIT_COMMAND = /(^|[;&|]\s*|\s)git\s+(?:-C\s+\S+\s+)?commit\b/;
-
-/** A shell command that opens a pull request. */
-export const PR_COMMAND = /(^|[;&|]\s*|\s)gh\s+pr\s+create\b/;
-
-const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
 
 export interface BridgeOptions {
   runtime: AgentRuntime;
@@ -46,21 +35,17 @@ export interface BridgeOptions {
 
 export class SessionBridge {
   readonly #o: BridgeOptions;
+  readonly #git: GitProvenance;
   /** Team task id → the freeq task it was posted as. */
   readonly #posted = new Map<string, string>();
-  #lastCommit: string | undefined;
 
   constructor(opts: BridgeOptions) {
     this.#o = opts;
-  }
-
-  /** The channels a provenance line goes to: this project's. */
-  #projectChannels(): string[] {
-    const rt = this.#o.runtime;
-    const cfg = rt.config;
-    if (!cfg || !rt.conn) return [];
-    const joined = new Set(rt.conn.joinedChannels().map((c) => c.toLowerCase()));
-    return channelsForProject(cfg, rt.currentProject).filter((c) => joined.has(c.toLowerCase()));
+    this.#git = new GitProvenance({
+      runtime: opts.runtime,
+      cwd: opts.cwd,
+      sent: opts.sent,
+    });
   }
 
   #say(channel: string, text: string): boolean {
@@ -120,45 +105,7 @@ export class SessionBridge {
     if (!this.#o.provenance) return;
     if (str(input.tool_name) !== "Bash") return;
     const command = str(input.command) ?? "";
-    if (COMMIT_COMMAND.test(command)) await this.#commit();
-    else if (PR_COMMAND.test(command)) this.#pullRequest(str(input.response) ?? "");
-  }
-
-  async #commit(): Promise<void> {
-    const channels = this.#projectChannels();
-    if (!channels.length) return;
-    let line: string;
-    try {
-      const { stdout } = await exec("git", ["log", "-1", "--format=%H%x09%ct%x09%s"], {
-        cwd: this.#o.cwd(),
-        timeout: 3000,
-      });
-      line = stdout.trim();
-    } catch {
-      return;
-    }
-    const [sha, ct, ...rest] = line.split("\t");
-    if (!sha || sha === this.#lastCommit) return;
-    // A commit made just now, not an old HEAD after a failed `git commit`.
-    if (Math.abs(Date.now() / 1000 - Number(ct)) > 120) return;
-    this.#lastCommit = sha;
-    // Read the branch now: the one in the presence meta was read at connect,
-    // and a session may switch branches (or make a repository's first commit).
-    let branch: string | undefined;
-    try {
-      const { stdout } = await exec("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: this.#o.cwd(), timeout: 3000 });
-      branch = stdout.trim() || undefined;
-    } catch {
-      branch = this.#o.runtime.conn?.meta.branch;
-    }
-    const text = `committed ${sha.slice(0, 10)}${branch ? ` on ${branch}` : ""}: ${rest.join("\t")}`;
-    for (const c of channels) this.#say(c, text);
-  }
-
-  #pullRequest(response: string): void {
-    const url = PR_URL.exec(response)?.[0];
-    if (!url) return;
-    for (const c of this.#projectChannels()) this.#say(c, `opened a pull request: ${url}`);
+    await this.#git.onShellCommand(command, str(input.response));
   }
 }
 
