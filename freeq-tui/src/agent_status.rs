@@ -124,8 +124,14 @@ mod tests {
     fn decodes_and_describes() {
         let s = AgentStatus::parse(&format!("executing: {RAW} branch=main")).unwrap();
         assert_eq!(s.state.as_deref(), Some("executing"));
-        assert_eq!(s.doing.as_deref(), Some("answering chad-bot-phoenix in #phoenix · 0s"));
-        assert_eq!(s.doing_stable().as_deref(), Some("answering chad-bot-phoenix in #phoenix"));
+        assert_eq!(
+            s.doing.as_deref(),
+            Some("answering chad-bot-phoenix in #phoenix · 0s")
+        );
+        assert_eq!(
+            s.doing_stable().as_deref(),
+            Some("answering chad-bot-phoenix in #phoenix")
+        );
         assert_eq!(
             s.describe(),
             "is working: answering chad-bot-phoenix in #phoenix (phoenix-agent @main)"

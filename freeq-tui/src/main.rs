@@ -1672,7 +1672,9 @@ fn process_irc_event(app: &mut App, event: Event, _handle: &client::ClientHandle
         }
         Event::AwayChanged { nick, away_msg } => {
             let key = nick.to_lowercase();
-            let agent = away_msg.as_deref().and_then(agent_status::AgentStatus::parse);
+            let agent = away_msg
+                .as_deref()
+                .and_then(agent_status::AgentStatus::parse);
             let msg = match (&away_msg, agent) {
                 // An agent's AWAY is its work status, refreshed every ~45s
                 // with a new elapsed time. Print it decoded, and only when
