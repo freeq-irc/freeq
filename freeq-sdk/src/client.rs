@@ -10450,7 +10450,10 @@ mod irc_loop_tests {
         })
         .await
         .unwrap_or_default();
-        assert_eq!(got, vec!["join:carol", "join:bot", "class:#lobby:bot=agent"]);
+        assert_eq!(
+            got,
+            vec!["join:carol", "join:bot", "class:#lobby:bot=agent"]
+        );
     }
 
     /// Extended JOIN with a DID account field emits Event::Joined with
