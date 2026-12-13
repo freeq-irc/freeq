@@ -286,6 +286,13 @@ pub struct ServerConfig {
     #[arg(long, env = "AUTH_BROKER_URL")]
     pub auth_broker_url: Option<String>,
 
+    /// Public URL of this server's OAuth client metadata document, for a server
+    /// the AT Protocol authorization server cannot reach (e.g. tailnet-only).
+    /// Publish the JSON from `/client-metadata.json` at that URL. The redirect
+    /// URI stays on this server; loopback origins keep the development client.
+    #[arg(long, env = "FREEQ_OAUTH_CLIENT_ID")]
+    pub oauth_client_id: Option<String>,
+
     /// DID of the private-media space authority. The account must be on a
     /// spaces-capable PDS. Enables private media via AT Protocol spaces.
     #[arg(long, env = "FREEQ_MEDIA_SPACE_DID")]
@@ -454,6 +461,7 @@ impl Default for ServerConfig {
             github_client_secret: None,
             broker_shared_secret: None,
             auth_broker_url: None,
+            oauth_client_id: None,
             media_space_did: None,
             media_space_password: None,
             media_space_pds: None,
@@ -606,6 +614,7 @@ struct FileConfig {
     github_client_secret: Option<String>,
     broker_shared_secret: Option<String>,
     auth_broker_url: Option<String>,
+    oauth_client_id: Option<String>,
     media_space_did: Option<String>,
     media_space_password: Option<String>,
     media_space_pds: Option<String>,
@@ -649,7 +658,23 @@ impl ServerConfig {
                 toml::from_str(&text).map_err(|e| format!("--config {path}: {e}"))?;
             apply_file(&mut cfg, &matches, file);
         }
+        cfg.check_oauth_client_id()?;
         Ok(cfg)
+    }
+
+    /// An empty `--oauth-client-id` (a blank `FREEQ_OAUTH_CLIENT_ID=` line)
+    /// means unset; anything else must be a client_id an AT Protocol
+    /// authorization server will accept, or startup stops here.
+    fn check_oauth_client_id(&mut self) -> Result<(), String> {
+        let Some(id) = self.oauth_client_id.take() else {
+            return Ok(());
+        };
+        let id = id.trim();
+        if !id.is_empty() {
+            validate_oauth_client_id(id).map_err(|e| format!("--oauth-client-id {id:?}: {e}"))?;
+            self.oauth_client_id = Some(id.to_string());
+        }
+        Ok(())
     }
 
     /// The same layering with the file's text passed in — the testable seam.
@@ -667,8 +692,38 @@ impl ServerConfig {
             let file: FileConfig = toml::from_str(text).map_err(|e| e.to_string())?;
             apply_file(&mut cfg, &matches, file);
         }
+        cfg.check_oauth_client_id()?;
         Ok(cfg)
     }
+}
+
+/// The AT Protocol OAuth rules for a web client's `client_id`: a well-formed
+/// `https://` URL with no port, from which the metadata document is fetched.
+/// The authorization server compares the string exactly, so it must already
+/// be in the form a URL parser would write it.
+fn validate_oauth_client_id(id: &str) -> Result<(), String> {
+    let url = url::Url::parse(id).map_err(|e| format!("not a URL ({e})"))?;
+    if url.scheme() != "https" {
+        return Err("must be an https:// URL".into());
+    }
+    if url.port().is_some() {
+        return Err("must not include a port".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("must not include credentials".into());
+    }
+    if url.fragment().is_some() {
+        return Err("must not include a #fragment".into());
+    }
+    if url.path() == "/" {
+        return Err(
+            "must include the path of the metadata document, e.g. /client-metadata.json".into(),
+        );
+    }
+    if url.as_str() != id {
+        return Err(format!("must be written in its normalized form, {url}"));
+    }
+    Ok(())
 }
 
 /// File values fill in wherever the CLI and environment were silent.
@@ -760,6 +815,7 @@ fn apply_file(cfg: &mut ServerConfig, matches: &clap::ArgMatches, file: FileConf
         github_client_secret,
         broker_shared_secret,
         auth_broker_url,
+        oauth_client_id,
         media_space_did,
         media_space_password,
         media_space_pds,
@@ -879,6 +935,56 @@ mod tests {
     fn malformed_toml_is_a_clear_error() {
         let err = cfg(&[], Some("this is not toml ===")).unwrap_err();
         assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn oauth_client_id_accepts_a_public_https_metadata_url() {
+        let id = "https://example.com/freeq/client-metadata.json";
+        let c = cfg(&["--oauth-client-id", id], None).unwrap();
+        assert_eq!(c.oauth_client_id.as_deref(), Some(id));
+        let c = cfg(&[], Some(&format!("oauth_client_id = \"{id}\""))).unwrap();
+        assert_eq!(c.oauth_client_id.as_deref(), Some(id));
+    }
+
+    /// A blank `FREEQ_OAUTH_CLIENT_ID=` line in an env file is "not set".
+    #[test]
+    fn oauth_client_id_empty_is_unset() {
+        for blank in ["", "   "] {
+            let c = cfg(&["--oauth-client-id", blank], None).unwrap();
+            assert_eq!(c.oauth_client_id, None, "{blank:?}");
+        }
+        assert_eq!(
+            cfg(&[], Some("oauth_client_id = \"\""))
+                .unwrap()
+                .oauth_client_id,
+            None
+        );
+        assert_eq!(cfg(&[], None).unwrap().oauth_client_id, None);
+    }
+
+    #[test]
+    fn oauth_client_id_that_no_authorization_server_would_accept_stops_startup() {
+        for (bad, why) in [
+            ("example.com/client-metadata.json", "not a URL"),
+            ("http://example.com/client-metadata.json", "https"),
+            ("https://example.com:8443/client-metadata.json", "port"),
+            ("https://example.com", "path"),
+            ("https://example.com/", "path"),
+            ("https://example.com/client-metadata.json#x", "fragment"),
+            (
+                "https://u:p@example.com/client-metadata.json",
+                "credentials",
+            ),
+            ("https://example.com:443/client-metadata.json", "normalized"),
+            ("https://EXAMPLE.com/client-metadata.json", "normalized"),
+        ] {
+            let err = cfg(&["--oauth-client-id", bad], None).unwrap_err();
+            assert!(err.contains("--oauth-client-id"), "{bad}: {err}");
+            assert!(err.contains(why), "{bad}: {err}");
+        }
+        // The file is held to the same rule as the flag.
+        let err = cfg(&[], Some("oauth_client_id = \"http://x.example/m.json\"")).unwrap_err();
+        assert!(err.contains("https"), "{err}");
     }
 
     #[test]

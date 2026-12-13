@@ -173,12 +173,50 @@ freeq-server --config /etc/freeq/server.toml
 | `--record-cache-secs` / `RECORD_CACHE_SECS` | How long a signer's identity-record listing is served from the cache before the PDS is listed again (default: 3600) |
 | `--record-cache-prune-days` / `RECORD_CACHE_PRUNE_DAYS` | How long a signer's cached records and proofs are kept once nobody asks about them (default: 30) |
 | `--signing-key-lifetime-days` / `SIGNING_KEY_LIFETIME_DAYS` | How long a signing key this server files lasts before it expires, counted from when it was first seen; a connection whose key expires is closed and the device signs in again. A key published in the account's records follows its record instead, and this server's own keys, other servers' own keys and a bot's did:key never expire (default: 90) |
+| `--oauth-client-id` / `FREEQ_OAUTH_CLIENT_ID` | Public URL of this server's OAuth client metadata, for a server the user's PDS cannot reach — see [below](#servers-the-authorization-server-cannot-reach) |
 | `GITHUB_CLIENT_ID` | GitHub OAuth for credential verifier |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth secret |
 | `--allowed-dids` / `FREEQ_ALLOWED_DIDS` | Restrict authentication to these DIDs |
 | `--allowed-did-domains` / `FREEQ_ALLOWED_DID_DOMAINS` | Restrict authentication to DIDs whose handle is under one of the listed domains |
 | `--no-guest` / `FREEQ_NO_GUEST` | Refuse guest connections: a guest is told `FAIL * ACCOUNT_REQUIRED` and disconnected |
 | `--allow-delegated-agents` / `FREEQ_ALLOW_DELEGATED_AGENTS` | Admit a `did:key` agent not on the allowlist when it's listed in an allowed owner's `at.freeq.agentKey` records. Removing the record refuses its next connect and closes a live session at the next re-read (`--record-cache-secs`); records unreadable for three re-read periods close it too. A refused or removed agent stops trying; after the unreadable-records close it tries once more and, while the records still cannot be read, stops until it is restarted |
+
+#### Servers the authorization server cannot reach
+
+AT Protocol sign-in identifies this server by a `client_id`: a URL the user's
+PDS fetches to read the client metadata. By default that is
+`https://<your host>/client-metadata.json`, so the PDS must be able to reach
+the server. On a tailnet or other private network it can't, and sign-in fails.
+
+`--oauth-client-id` points the PDS at a copy of the metadata hosted somewhere
+public instead:
+
+1. Start the server with
+   `--oauth-client-id https://example.com/freeq/client-metadata.json` — the
+   public URL where you will publish the document.
+2. Fetch the document through the server's real hostname, so the redirect URI
+   in it is the one browsers will use:
+   `curl https://freeq.example.ts.net/client-metadata.json`
+   (or `curl -H 'Host: freeq.example.ts.net' http://127.0.0.1:8080/client-metadata.json`
+   — without that Host header you get the localhost development document).
+3. Publish that JSON, unchanged, at the URL you gave the flag.
+
+Things to know:
+
+- The value must be an `https://` URL with a path and no port, fragment or
+  credentials. Anything else stops the server at startup (`--check-config`
+  reports it too). A blank value means unset.
+- The redirect URI stays on this server, and browsers must reach it over
+  HTTPS on a hostname. A bare LAN address over plain HTTP uses the published
+  client when the flag is set, but an authorization server will refuse its
+  `http://` redirect URI. `localhost` and `127.0.0.1` always keep the
+  development client, flag or no flag.
+- The published copy goes stale. Fetch and publish it again whenever the
+  server's scopes change — enabling or changing the private media space
+  (`--media-space-did`) does that, and so can an upgrade.
+- Setting, changing or removing the flag changes the server's `client_id`.
+  Existing web sessions were issued to the old one and can no longer be
+  refreshed; those users sign in again.
 
 ### Federation
 
