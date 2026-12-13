@@ -404,8 +404,14 @@ struct P2pSettings: View {
 }
 
 struct ShortcutsSettings: View {
+    @AppStorage(QuickSendController.shortcutEnabledKey) private var quickSendEnabled = true
+
     var body: some View {
         Form {
+            Section("Global") {
+                Toggle("Quick Send (⌥⌘Space)", isOn: $quickSendEnabled)
+                    .onChange(of: quickSendEnabled) { _, _ in QuickSendController.shared.updateHotKey() }
+            }
             Section("Navigation") {
                 shortcutRow("Quick Switcher", "⌘K")
                 shortcutRow("Join Channel", "⌘J")

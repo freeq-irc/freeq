@@ -9,16 +9,15 @@ import Carbon.HIToolbox
 final class GlobalHotKey {
     private let id: UInt32
     private var ref: EventHotKeyRef?
-    private let onFire: () -> Void
 
-    private static var registry: [UInt32: GlobalHotKey] = [:]
+    // Store callbacks, not owners, so releasing a hotkey unregisters it.
+    private static var registry: [UInt32: () -> Void] = [:]
     private static var nextID: UInt32 = 1
     private static var handlerInstalled = false
 
     /// `keyCode` is a Carbon virtual key (e.g. `kVK_Space`); `modifiers` is a
     /// Carbon mask (`cmdKey | optionKey | …`).
     init?(keyCode: UInt32, modifiers: UInt32, onFire: @escaping () -> Void) {
-        self.onFire = onFire
         self.id = Self.nextID
         Self.nextID += 1
 
@@ -34,7 +33,7 @@ final class GlobalHotKey {
             return nil
         }
         self.ref = ref
-        Self.registry[id] = self
+        Self.registry[id] = onFire
     }
 
     deinit {
@@ -63,7 +62,7 @@ final class GlobalHotKey {
                     EventParamType(typeEventHotKeyID), nil,
                     MemoryLayout<EventHotKeyID>.size, nil, &hkID)
                 DispatchQueue.main.async {
-                    GlobalHotKey.registry[hkID.id]?.onFire()
+                    GlobalHotKey.registry[hkID.id]?()
                 }
                 return noErr
             },

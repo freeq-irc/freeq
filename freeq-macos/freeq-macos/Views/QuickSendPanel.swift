@@ -9,12 +9,16 @@ import SwiftUI
 @MainActor
 final class QuickSendController {
     static let shared = QuickSendController()
+    static let shortcutEnabledKey = "freeq.quickSendShortcutEnabled"
 
     private var panel: NSPanel?
     private var hotKey: GlobalHotKey?
 
-    /// Register the global hotkey. Called once on app launch.
-    func installHotKey() {
+    func updateHotKey() {
+        if UserDefaults.standard.object(forKey: Self.shortcutEnabledKey) as? Bool == false {
+            hotKey = nil
+            return
+        }
         guard hotKey == nil else { return }
         // ⌥⌘Space — distinct from Spotlight (⌘Space). Sandbox-safe Carbon key.
         hotKey = GlobalHotKey(
