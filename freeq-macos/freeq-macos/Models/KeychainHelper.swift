@@ -29,8 +29,7 @@ enum KeychainHelper {
         return query
     }
 
-    /// Legacy fallback query — no data-protection flag, and interaction is
-    /// allowed (the legacy path may show a one-time ACL prompt).
+    /// Legacy fallback query, without the data-protection flag.
     static func legacyQuery(key: String) -> [String: Any] {
         baseQuery(key: key, dataProtection: false)
     }
@@ -117,6 +116,23 @@ enum KeychainHelper {
     /// Status of the most recent low-level operation (for fallback routing).
     private nonisolated(unsafe) static var lastStatus: OSStatus = errSecSuccess
 
+    private static let legacyLock = NSLock()
+
+    /// LAContext's non-interactive option only covers Data Protection items.
+    /// Keep legacy ACL prompts out of automatic session reads and writes.
+    private static func perform(dataProtection: Bool, _ operation: () -> OSStatus) -> OSStatus {
+        if dataProtection { return operation() }
+        return legacyLock.withLock {
+            var previous = DarwinBoolean(true)
+            guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
+                  SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
+                return errSecInteractionNotAllowed
+            }
+            defer { _ = SecKeychainSetUserInteractionAllowed(previous.boolValue) }
+            return operation()
+        }
+    }
+
     private static func save(key: String, data: Data, dataProtection: Bool) -> Bool {
         let query = baseQuery(key: key, dataProtection: dataProtection)
         let attributes: [String: Any] = [
@@ -124,7 +140,9 @@ enum KeychainHelper {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
 
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        let updateStatus = perform(dataProtection: dataProtection) {
+            SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        }
         lastStatus = updateStatus
         if updateStatus == errSecSuccess { return true }
         guard updateStatus == errSecItemNotFound else {
@@ -138,7 +156,7 @@ enum KeychainHelper {
         for (attributeKey, value) in attributes {
             add[attributeKey] = value
         }
-        let status = SecItemAdd(add as CFDictionary, nil)
+        let status = perform(dataProtection: dataProtection) { SecItemAdd(add as CFDictionary, nil) }
         lastStatus = status
         if status != errSecSuccess {
             if status != errSecMissingEntitlement {
@@ -153,9 +171,8 @@ enum KeychainHelper {
         // Try both stores: the item may live in either depending on the
         // signing/sandbox mode that wrote it, and SecItemCopyMatching does
         // not reliably surface errSecMissingEntitlement (an unavailable
-        // data-protection store can read as item-not-found). A miss in the
-        // legacy store is harmless — our own items carry our ACL, so no
-        // prompt fires for them.
+        // data-protection store can read as item-not-found). Skip legacy
+        // entries that are not accessible without user interaction.
         if let value = load(key: key, dataProtection: true) { return value }
         if let value = load(key: key, dataProtection: false) { return value }
         // Last resort: the container-file fallback written when both
@@ -166,7 +183,7 @@ enum KeychainHelper {
     private static func load(key: String, dataProtection: Bool) -> String? {
         let query = loadQuery(key: key, dataProtection: dataProtection)
         var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = perform(dataProtection: dataProtection) { SecItemCopyMatching(query as CFDictionary, &result) }
         lastStatus = status
         guard status == errSecSuccess, let data = result as? Data else { return nil }
         return String(data: data, encoding: .utf8)
@@ -176,7 +193,7 @@ enum KeychainHelper {
         // Best-effort in both stores — an item may exist in either after a
         // signing-mode change.
         SecItemDelete(baseQuery(key: key, dataProtection: true) as CFDictionary)
-        SecItemDelete(legacyQuery(key: key) as CFDictionary)
+        _ = perform(dataProtection: false) { SecItemDelete(legacyQuery(key: key) as CFDictionary) }
         deleteContainerFallback(key: key)
     }
 }
