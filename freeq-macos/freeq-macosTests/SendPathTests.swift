@@ -254,4 +254,13 @@ final class SendPathTests: XCTestCase {
         s.sendMessage(to: "#freeq", text: "hi")
         XCTAssertNotNil(s.errorMessage)
     }
+
+    /// Background P2P subsystem errors (e.g. failed inbound QUIC handshakes)
+    /// are logged, not surfaced as a blocking modal Error alert.
+    func testBackgroundP2pErrorDoesNotSetModalErrorMessage() {
+        let s = makeState()
+        s.errorMessage = nil
+        s.handleP2pEvent(.error(message: "Incoming P2P connection failed: authentication failed"))
+        XCTAssertNil(s.errorMessage)
+    }
 }
