@@ -338,6 +338,33 @@ the same agent working on the same thing.
 State lives under `~/.freeq/bots/pi-<install>-<project>/`. Address the base
 nick or the project nick; the agent answers to both.
 
+### Opting into one agent per session
+
+If you run several sessions in one project and want each to be its own
+participant, start pi with `FREEQ_AGENT_PER_SESSION=1`. Each pi session then
+gets its own key, connection and nick, and resuming the session resumes the
+same agent. It is off by default for the reason above: a session's agent is
+short-lived, and each one has to be authorized separately.
+
+| Variable | What it does |
+| --- | --- |
+| `FREEQ_AGENT_PER_SESSION=1` | Key the agent by the pi session id instead of the project. |
+| `FREEQ_AGENT_KEY` | The session key itself, for a launcher that manages its own sessions. pi sets it from the session id when the opt-in is on. Only a hash of it is used, to name the state directory and the nick's suffix; the value never leaves the machine. |
+| `FREEQ_AGENT_NICK` | The nick a per-session agent registers as (a tab label, say), coerced into a valid nick. Ignored without a session key. pi sets it from the session's `/name`. |
+
+What changes is the identity only. The project is still the project: the
+agent joins the project's channels, honours its settings, and reports the
+project's name in presence. An unnamed session's nick is the project agent's
+with a short tag (`pi-freeq-3fa9`); `/name` in pi, or `/freeq nick`, renames
+that session's agent and is not written to the project's settings. A session
+connects on sight only where the project's agent would, so trying pi out in a
+scratch directory still mints nothing.
+
+Per-session state lives under `~/.freeq/bots/sessions/pi-<install>-<hash>/`,
+apart from project identities, and a session identity that has not connected
+for 30 days is deleted the next time a per-session agent starts. Project
+identities are never deleted.
+
 ## Proving it is yours: `/freeq authorize`
 
 The delegation certificate names you as the owner, but on its own that is a

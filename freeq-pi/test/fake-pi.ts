@@ -240,6 +240,12 @@ export interface StartOptions {
   fetch?: FetchHandler;
   /** Give the bot a room manager (this fake). Default: no rooms. */
   rooms?: FakeRooms;
+  /** `ctx.sessionManager.getSessionId()`. */
+  sessionId?: string;
+  /** `pi.getSessionName()`: the name `/name` gave the session, if any. */
+  sessionName?: string;
+  /** A pi from before `getSessionName` and `getSessionId` existed. */
+  oldPi?: boolean;
 }
 
 /** An act event as the SDK hands one to bot-kit's `actEvent` listeners. */
@@ -357,6 +363,7 @@ export async function startPi(opts: StartOptions = {}) {
       if (sendFails) throw new Error(sendFails);
       delivered.push({ msg, opts: o });
     },
+    ...(opts.oldPi ? {} : { getSessionName: () => opts.sessionName }),
   };
 
   let idle = opts.idle ?? true;
@@ -382,6 +389,7 @@ export async function startPi(opts: StartOptions = {}) {
     isProjectTrusted: () => false,
     sessionManager: {
       getEntries: () => [...(opts.entries ?? []), ...entries],
+      ...(opts.oldPi ? {} : { getSessionId: () => opts.sessionId ?? "019ad3f0-fake-pi-session" }),
     },
   };
 

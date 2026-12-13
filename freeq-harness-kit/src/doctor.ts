@@ -53,6 +53,9 @@ export interface DoctorInput {
   botsRoot: string;
   /** This session's project, which names its identity. */
   project: string | undefined;
+  /** Per-session identity key, when the session rather than the project names
+   *  the identity; `botsRoot` is then the sessions directory. */
+  identityKey?: string;
   names: HarnessNames;
   /** The live connection, if there is one. */
   conn?: {
@@ -118,7 +121,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorLine[]> {
   // The identity this session would connect as. It is made on the first
   // connect in a project, so its absence is news, not a fault.
   const slug = cfg.install ?? deriveInstallSlug();
-  const botName = resolveBotName(slug, input.project, (n) => existsSync(join(input.botsRoot, n)), names.name);
+  const botName = resolveBotName(slug, input.identityKey ?? input.project, (n) => existsSync(join(input.botsRoot, n)), names.name);
   const stateDir = join(input.botsRoot, botName);
   const keyPath = join(stateDir, "agent.key");
   let did: string | undefined;
